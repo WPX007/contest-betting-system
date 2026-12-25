@@ -1,6 +1,6 @@
 import { BetStatus, MarketStatus, ParlayRoundStatus } from "@/generated/prisma/enums";
 import { Prisma } from "@/generated/prisma/client";
-import { isPlayoffMatch } from "@/lib/match-format";
+import { isKnockoutMatch, isPlayoffMatch, KNOCKOUT_BEST_OF } from "@/lib/match-format";
 import { prisma } from "@/lib/prisma";
 import { ensurePlayoffMarketOptions } from "@/lib/services/playoff-service";
 import { calculatePoolOddsBps } from "@/lib/settlement";
@@ -61,13 +61,15 @@ export function marketView(market: MarketWithDetails) {
   const optionTotals = options.map((option) => option.injectedAmount + option.bets.reduce((total, bet) => total + bet.stake, 0));
   const pool = optionTotals.reduce((total, amount) => total + amount, 0);
   const state = market.status;
+  const knockout = isKnockoutMatch(market.match);
   return {
     id: market.id,
     matchId: market.matchId,
     matchUpdatedAt: market.match.updatedAt.toISOString(),
     week: market.match.weekNumber,
     title: market.title,
-    bestOf: market.match.bestOf,
+    stageLabel: knockout ? market.title.split("（")[0] : null,
+    bestOf: knockout ? KNOCKOUT_BEST_OF : market.match.bestOf,
     isPlayoff: isPlayoffMatch(market.match),
     track: market.match.track,
     home: market.match.homeTeam.name,
@@ -80,7 +82,7 @@ export function marketView(market: MarketWithDetails) {
     closesAt: market.closesAt.toISOString(),
     time: scheduledAt ? formatMarketTime(scheduledAt) : "时间待定",
     closesIn: state === MarketStatus.DRAFT
-      ? "等待双方队长确认比赛时间"
+      ? knockout || isPlayoffMatch(market.match) ? "等待管理员或裁判设置比赛时间" : "等待双方队长确认比赛时间"
       : state === MarketStatus.OPEN
         ? `${formatMarketTime(market.closesAt)} 自动封盘`
         : `已于 ${formatMarketTime(market.closesAt)} 封盘`,
@@ -118,7 +120,7 @@ export async function listMarkets(week?: number) {
       ],
     },
     include: marketInclude,
-    orderBy: { match: { scheduledAt: "asc" } },
+    orderBy: [{ match: { scheduledAt: "asc" } }, { match: { slotIndex: "asc" } }],
   });
   return records.map(marketView);
 }

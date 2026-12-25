@@ -1,5 +1,5 @@
 import type { Prisma } from "@/generated/prisma/client";
-import { isPlayoffMatch, marketOptionLabels, marketTitleForMatch } from "@/lib/match-format";
+import { isKnockoutMatch, isPlayoffMatch, KNOCKOUT_BEST_OF, marketOptionLabels, marketTitleForMatch } from "@/lib/match-format";
 import { prisma } from "@/lib/prisma";
 import { reverseMarketLiquidity } from "@/lib/services/house-wallet";
 import { refundActiveMarketOrders, refundStake } from "@/lib/services/settlement-service";
@@ -75,23 +75,24 @@ export async function adminDeleteMatch(adminId: string, matchId: string, expecte
     });
     if (!playoff && match.slotIndex !== null) {
       const original = match.markets[0];
+      const knockout = isKnockoutMatch(match);
       await tx.match.create({
         data: {
           seasonId: match.seasonId,
           weekNumber: match.weekNumber,
           track: match.track,
           slotIndex: match.slotIndex,
-          bestOf: match.bestOf,
+          bestOf: knockout ? KNOCKOUT_BEST_OF : match.bestOf,
           homeTeamId: match.homeTeamId,
           awayTeamId: match.awayTeamId,
           markets: { create: {
-            title: marketTitleForMatch(match.weekNumber, false),
+            title: knockout ? original?.title ?? "淘汰赛" : marketTitleForMatch(match.weekNumber, false),
             opensAt: new Date(),
             closesAt: new Date(match.season.startsAt.getTime() + match.weekNumber * 7 * 86_400_000),
             returnRatioBps: original?.returnRatioBps,
             prizeRatioBps: original?.prizeRatioBps,
             recoveryRatioBps: original?.recoveryRatioBps,
-            options: { create: marketOptionLabels(match.homeTeam.name, match.awayTeam.name, false) },
+            options: { create: marketOptionLabels(match.homeTeam.name, match.awayTeam.name, knockout) },
           } },
         },
       });

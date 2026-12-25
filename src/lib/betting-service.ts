@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { KNOCKOUT_BEST_OF } from "./match-format";
 import { validateStake } from "./settlement";
 
 export const placeBetSchema = z.object({
@@ -49,6 +50,7 @@ export function assertOwnTeamBetOption(
   if (!teamId) return;
   const requiredOption = teamId === match.homeTeamId ? "home" : teamId === match.awayTeamId ? "away" : null;
   if (requiredOption && optionKey !== requiredOption) {
+    if (match.bestOf === KNOCKOUT_BEST_OF) throw new Error("自己上场的淘汰赛只能竞猜本队获胜");
     const playoff = Boolean(match.isPlayoff) || match.bestOf === 1;
     throw new Error(playoff
       ? "自己上场的加赛只能竞猜本队获胜"

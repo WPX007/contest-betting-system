@@ -1,6 +1,7 @@
 import { AssetType, BetStatus, LedgerReason, MarketStatus, ParlayRoundStatus, ParlayScope, UserRole } from "@/generated/prisma/enums";
 import { Prisma } from "@/generated/prisma/client";
 import { currentCompetitionWeek, weeklyParlayKey } from "@/lib/competition-week";
+import { isKnockoutMatch, KNOCKOUT_OPENING_STAKE } from "@/lib/match-format";
 import { calculateParlayPool, ticketPoolContribution } from "@/lib/parlay-pool";
 import { prisma } from "@/lib/prisma";
 import { currentShanghaiDayKey, getParlayOffer } from "@/lib/services/parlay-service";
@@ -120,7 +121,9 @@ export async function seedMarketOpeningLiquidity(db: Prisma.TransactionClient, m
       include: { options: true, match: { include: { homeTeam: true, awayTeam: true } } },
     }),
   ]);
-  const stake = config.marketOpeningStake;
+  const knockout = isKnockoutMatch(market.match);
+  if (knockout && market.options.length !== 2) throw new Error("淘汰赛必须只有主胜和客胜两个结果池");
+  const stake = knockout ? KNOCKOUT_OPENING_STAKE : config.marketOpeningStake;
   if (stake <= 0) return 0;
   if (market.options.length !== 2 && market.options.length !== 3) {
     throw new Error("盘口必须包含胜负两个结果，或主胜、平局、客胜三个结果");

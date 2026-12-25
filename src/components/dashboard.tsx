@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { weekOptions, type Market } from "@/lib/demo-data";
-import { isPlayoffMatch, matchFormatLabel } from "@/lib/match-format";
+import { BO3_SCORE_HINT, isPlayoffMatch, isValidBo3Score, KNOCKOUT_OPENING_STAKE, matchFormatLabel } from "@/lib/match-format";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { ticketPoolContribution, type ParlayBasePools } from "@/lib/parlay-pool";
 import { RECHARGE_PLANS, rechargeCreditedAmount } from "@/lib/recharge-plans";
@@ -26,6 +26,9 @@ type DailyCheckinStatus = { dayKey: string; eligible: boolean; claimed: boolean;
 type WeeklyParlayConfig = { ticket: number; basePool: number; bonusMultiplier: number };
 type MatchSchedule = {
   id: string; week: number; track: "A" | "B"; slotIndex: number | null;
+  stageLabel: string | null;
+  isPlayoff: boolean;
+  pairingTeams?: AdminTeam[];
   matchUpdatedAt: string;
   home: string; away: string; homeTeamId: string; awayTeamId: string;
   scheduleStatus: "UNSET" | "PROPOSED" | "CONFIRMED";
@@ -672,6 +675,7 @@ export function Dashboard() {
   const selectedOptionRestrictedByOwnMatch = ownTeamOptionIsRestricted(sessionUser?.teamId, selectedMarket, selectedOption);
   const existingMarketStake = selectedMarketBets.reduce((total, bet) => total + bet.stake, 0);
   const selectedState = marketStatus[selectedMarket.id] ?? selectedMarket.state;
+  const winnerOnly = selectedMarket.options.length === 2;
   const potential = useMemo(
     () => calculateSettlement({
       totalPool: selectedMarket.pool + stake,
@@ -1333,14 +1337,16 @@ export function Dashboard() {
     }
   }
 
-  async function adminConfigurePairing(matchId: string, homeTeamId: string, awayTeamId: string) {
+  async function configurePairing(matchId: string, homeTeamId: string, awayTeamId: string) {
     try {
-      await apiRequest("/api/admin/markets", {
-        method: "PATCH",
+      await apiRequest(isAdminSession ? "/api/admin/markets" : "/api/match-schedules", {
+        method: isAdminSession ? "PATCH" : "POST",
         body: JSON.stringify({ action: "PAIRING", matchId, homeTeamId, awayTeamId }),
       });
-      await Promise.all([refreshData(true), loadMatchSchedules()]);
-      setNotice("对阵双方已保存，双方队长现在可以设置并确认比赛时间。");
+      await Promise.all([loadMatchSchedules(), loadMarkets(), loadParlayStatus()]);
+      setNotice(matchSchedules.find((item) => item.id === matchId)?.stageLabel
+        ? "淘汰赛对阵已保存，管理员或裁判可设置比赛时间。"
+        : "对阵双方已保存，双方队长现在可以设置并确认比赛时间。");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "保存固定对阵失败");
     }
@@ -1597,7 +1603,7 @@ export function Dashboard() {
         body: JSON.stringify({ userId: id, action: "SET_REFEREE", enabled }),
       });
       await refreshData(true);
-      setNotice(enabled ? "裁判权限已授予，该人员可修改比赛时间。" : "裁判权限已取消。");
+      setNotice(enabled ? "裁判权限已授予，可修改比赛时间及第 12 周起的淘汰赛对阵。" : "裁判权限已取消。");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "修改用户权限失败");
     }
@@ -1891,7 +1897,7 @@ export function Dashboard() {
                       return (
                         <details className="week-day-group track-group pending-time-group" open key={day}>
                           <summary>
-                            <div><strong>{day}</strong><span>等待双方队长确认</span></div>
+                            <div><strong>{day}</strong><span>{dayMarkets.every((market) => market.stageLabel) ? "等待管理员或裁判设置时间" : "等待双方队长确认"}</span></div>
                             <div><b>{dayMarkets.length} 场比赛</b><span>确认后自动归入比赛日</span><i>⌄</i></div>
                           </summary>
                           <div className="market-list">{dayMarkets.map(renderMarketCard)}</div>
@@ -1934,24 +1940,24 @@ export function Dashboard() {
                   const multiplier = option.oddsBps ? option.oddsBps / 10000 : ratios.returnPercent / 100 + (ratios.prizePercent / 100 * (selectedMarket.pool + stake)) / (option.amount + stake);
                   const restrictedByOwnMatch = ownTeamOptionIsRestricted(sessionUser.teamId, selectedMarket, option);
                   const lockedOut = Boolean((lockedOptionId && option.id !== lockedOptionId) || restrictedByOwnMatch);
-                  return <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || lockedOut} key={option.id} className={`${option.id === selectedOption.id ? "option active" : "option"}${lockedOut ? " option-locked" : ""}`} onClick={() => setOptionId(option.id)} title={restrictedByOwnMatch ? (isPlayoffMatch(selectedMarket) ? "自己上场的加赛只能竞猜本队获胜" : "自己上场只能竞猜本队 2:0 获胜") : undefined}>
+                  return <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || lockedOut} key={option.id} className={`${option.id === selectedOption.id ? "option active" : "option"}${lockedOut ? " option-locked" : ""}`} onClick={() => setOptionId(option.id)} title={restrictedByOwnMatch ? (winnerOnly ? "自己上场只能竞猜本队获胜" : "自己上场只能竞猜本队 2:0 获胜") : undefined}>
                     <span>{option.label}</span><strong>约 {multiplier.toFixed(2)}×</strong><small>当前 {money.format(option.amount)}</small>
                   </button>;
                 })}
               </div>
               {lockedOptionId && <div className="selection-lock">已锁定结果：<strong>{selectedOption.label}</strong><span>本场已下注 {money.format(existingMarketStake)}，只能继续加注该结果</span></div>}
-              {ownTeamRequiredOptionKey && <div className="selection-lock own-team-bet-rule">本队参赛限制：<strong>{isPlayoffMatch(selectedMarket) ? "仅可竞猜本队获胜" : "仅可竞猜本队 2:0 获胜"}</strong><span>{isPlayoffMatch(selectedMarket) ? "加赛只有一场，只能猜胜或负；同盟队伍不受影响" : "客队获胜选项在比分中显示为 0:2；同盟队伍不受影响"}</span></div>}
+              {ownTeamRequiredOptionKey && <div className="selection-lock own-team-bet-rule">本队参赛限制：<strong>{winnerOnly ? "仅可竞猜本队获胜" : "仅可竞猜本队 2:0 获胜"}</strong><span>{winnerOnly ? "只能猜胜或负；同盟队伍不受影响" : "客队获胜选项在比分中显示为 0:2；同盟队伍不受影响"}</span></div>}
               <label className="stake-label">下注额 <span>可用 {money.format(balance)}</span></label>
               <div className="stake-input"><input disabled={isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} value={stake} type="number" min="50" max={validation.cap} onChange={(event) => setStake(Math.max(0, Number(event.target.value)))} /><span>竞猜币</span></div>
               <div className="quick-stakes">{[50, 100, validation.cap].map((value, index) => <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch || value < 50} key={`${value}-${index}`} onClick={() => setStake(value)}>{index === 2 ? "最大" : value}</button>)}</div>
               <div className="estimate"><span>预估到账</span><strong>{money.format(potential.payout)} <small>竞猜币</small></strong><p>包含本金返还 {potential.returnedStake} + 奖池奖励 {potential.prize}</p></div>
-              <button disabled={submittingBet || isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} className="primary" onClick={placeBet}>{submittingBet ? "订单提交中…" : isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号不可下注` : selectedOptionRestrictedByOwnMatch ? (isPlayoffMatch(selectedMarket) ? "本队参赛仅可选择本队获胜" : "本队参赛仅可选择本队 2:0") : selectedState === "OPEN" ? `${lockedOptionId ? "确认加注" : "确认下注"} ${stake > 0 ? `${money.format(stake)} 竞猜币` : ""}` : stateLabels[selectedState]}</button>
-              <p className="fine-print">{isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号仅用于赛事操作和信息核对。` : isPlayoffMatch(selectedMarket) ? "加赛只有一场，只能猜胜或负。自己上场只能竞猜本队获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。" : "自己上场只能竞猜本队 2:0 获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。"}</p>
+              <button disabled={submittingBet || isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} className="primary" onClick={placeBet}>{submittingBet ? "订单提交中…" : isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号不可下注` : selectedOptionRestrictedByOwnMatch ? (winnerOnly ? "本队参赛仅可选择本队获胜" : "本队参赛仅可选择本队 2:0") : selectedState === "OPEN" ? `${lockedOptionId ? "确认加注" : "确认下注"} ${stake > 0 ? `${money.format(stake)} 竞猜币` : ""}` : stateLabels[selectedState]}</button>
+              <p className="fine-print">{isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号仅用于赛事操作和信息核对。` : winnerOnly ? `${selectedMarket.stageLabel ? "淘汰赛为 BO3（三局两胜），" : "加赛只有一场，"}只能猜胜或负。自己上场只能竞猜本队获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。` : "自己上场只能竞猜本队 2:0 获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。"}</p>
             </aside> : <aside className="bet-panel empty-bet-panel"><span>暂无比赛</span><h2>第 {selectedWeek} 周尚未配置赛程</h2><p>管理员创建并设置本周比赛后，竞猜盘口将在这里展示。</p>{sessionUser.isAdmin && <button onClick={() => setActiveTab("后台管理设置")}>前往后台管理设置</button>}</aside>}
           </div>
         )}
 
-        {activeTab === "赛程确认" && (sessionUser.role === "PLAYER" || sessionUser.role === "CAPTAIN" || sessionUser.role === "SCOREKEEPER" || sessionUser.isReferee) && <SchedulePanel schedules={matchSchedules} onPropose={proposeSchedule} onConfirm={confirmSchedule} onAdminReschedule={scorekeeperReschedule} official={sessionUser.isReferee || sessionUser.role === "SCOREKEEPER"} readOnly={sessionUser.role === "PLAYER" && !sessionUser.isReferee} />}
+        {activeTab === "赛程确认" && (sessionUser.role === "PLAYER" || sessionUser.role === "CAPTAIN" || sessionUser.role === "SCOREKEEPER" || sessionUser.isReferee) && <SchedulePanel schedules={matchSchedules} onPropose={proposeSchedule} onConfirm={confirmSchedule} onAdminReschedule={scorekeeperReschedule} onConfigurePairing={configurePairing} official={sessionUser.isReferee || sessionUser.role === "SCOREKEEPER"} readOnly={sessionUser.role === "PLAYER" && !sessionUser.isReferee} />}
         {activeTab === "比赛结算" && (sessionUser.isReferee || sessionUser.role === "SCOREKEEPER") && <RefereeSettlementPanel markets={allConfiguredMarkets} statuses={marketStatus} onSettle={settleRefereeMarket} />}
         {activeTab === "我的竞猜" && <MyBetsPanel bets={myBets} parlays={parlayOrders} loading={loadingData} />}
         {!sessionUser.isAdmin && activeTab === "竞猜币充值" && <RechargeShop requests={rechargeRequests} onSubmit={submitRecharge} />}
@@ -1983,7 +1989,7 @@ export function Dashboard() {
           onSettle={settleAdminMarket}
           onBatchUpdate={updateMarketBatch}
           onConfigureMatch={configureMatch}
-          onConfigurePairing={adminConfigurePairing}
+          onConfigurePairing={configurePairing}
           onAdminReschedule={adminReschedule}
           onAdminClearSchedule={adminClearSchedule}
           onDeleteMatch={deleteMatch}
@@ -2146,6 +2152,11 @@ function SchedulePanel({ schedules, onPropose, onConfirm, admin = false, officia
   const availableWeeks = [...new Set(schedules.map((schedule) => schedule.week))].sort((first, second) => first - second);
   const [scheduleWeek, setScheduleWeek] = useState(() => availableWeeks.includes(currentCompetitionWeek()) ? currentCompetitionWeek() : availableWeeks[0] ?? 1);
   const visibleSchedules = admin || official ? schedules.filter((schedule) => schedule.week === scheduleWeek) : schedules;
+  const hasKnockout = visibleSchedules.some((item) => item.stageLabel);
+  const scheduleHint = official ? "裁判可修改比赛时间及第 12 周起的淘汰赛对阵。加赛仅可改时间。"
+    : hasKnockout ? "淘汰赛时间由管理员或裁判设置"
+    : admin ? "管理员先设置对阵，队长再确认时间"
+    : readOnly ? "队员只读查看 · 时间操作由队长完成" : "双方队长共同确认";
   const inputValue = (schedule: MatchSchedule) => times[schedule.id] ?? (() => {
     const source = schedule.proposedScheduledAt ?? schedule.scheduledAt;
     if (!source) return "";
@@ -2154,28 +2165,37 @@ function SchedulePanel({ schedules, onPropose, onConfirm, admin = false, officia
     return local.toISOString().slice(0, 16);
   })();
   return <section className="panel schedule-panel">
-    <div className="section-heading"><div><p className="eyebrow">{admin ? "管理员先设置对阵，队长再确认时间" : official ? "裁判权限 · 可直接设置或修改比赛时间" : readOnly ? "队员只读查看 · 时间操作由队长完成" : "双方队长共同确认"}</p><h2>{admin ? "前 11 周固定场次" : official ? "裁判赛程管理" : readOnly ? "我的战队赛程" : "我的赛程确认"}</h2></div>{admin || official ? <div className="schedule-filter"><label>查看周次<SearchableSelect ariaLabel="搜索赛程周次" value={String(scheduleWeek)} onChange={(value) => setScheduleWeek(Number(value))} options={availableWeeks.map((week) => ({ value: String(week), label: `第 ${week} 周　${weekCompactRange(week)}` }))} /></label><span className="pill">{official ? `${visibleSchedules.filter((item) => item.scheduleStatus === "CONFIRMED").length} / ${visibleSchedules.length} 已确认时间` : `${visibleSchedules.filter((item) => item.pairingConfigured).length} / ${visibleSchedules.length} 已设置对阵`}</span></div> : <span className="pill">{schedules.filter((item) => item.scheduleStatus === "CONFIRMED").length} / {schedules.length} 已确认时间</span>}</div>
+    <div className="section-heading"><div><p className="eyebrow">{scheduleHint}</p><h2>{admin ? "常规赛与淘汰赛" : official ? "裁判赛程管理" : readOnly ? "我的战队赛程" : "我的赛程确认"}</h2></div>{admin || official ? <div className="schedule-filter"><label>查看周次<SearchableSelect ariaLabel="搜索赛程周次" value={String(scheduleWeek)} onChange={(value) => setScheduleWeek(Number(value))} options={availableWeeks.map((week) => ({ value: String(week), label: `第 ${week} 周　${weekCompactRange(week)}` }))} /></label><span className="pill">{official ? `${visibleSchedules.filter((item) => item.scheduleStatus === "CONFIRMED").length} / ${visibleSchedules.length} 已确认时间` : `${visibleSchedules.filter((item) => item.pairingConfigured).length} / ${visibleSchedules.length} 已设置对阵`}</span></div> : <span className="pill">{schedules.filter((item) => item.scheduleStatus === "CONFIRMED").length} / {schedules.length} 已确认时间</span>}</div>
+    {(admin || official) && hasKnockout && <div className="admin-warning">
+      淘汰赛采用 BO3（三局两胜）。首次设置时间后，主胜、客胜各注入 {KNOCKOUT_OPENING_STAKE} 竞猜币，每场共 {money.format(KNOCKOUT_OPENING_STAKE * 2)}。修改时间不会重复注入。
+    </div>}
     <div className="schedule-list">
-      {visibleSchedules.map((schedule) => <article className={`schedule-row schedule-${schedule.scheduleStatus.toLowerCase()}`} key={schedule.id}>
-        <div className="schedule-match"><span>第 {schedule.week} 周 · {weekCompactRange(schedule.week)} · {schedule.track} 赛道 · 第 {schedule.slotIndex ?? "-"} 场</span><strong>{schedule.pairingConfigured ? `${schedule.home} vs ${schedule.away}` : "等待管理员设置对阵"}</strong><small>{!schedule.pairingConfigured ? "管理员设置双方后，队长方可确认时间" : schedule.scheduleStatus === "CONFIRMED" ? `已生效：${new Date(schedule.scheduledAt!).toLocaleString("zh-CN", { hour12: false })}` : schedule.scheduleStatus === "PROPOSED" ? `${schedule.proposedByTeamName} 提议：${new Date(schedule.proposedScheduledAt!).toLocaleString("zh-CN", { hour12: false })}` : `优先安排在第 ${schedule.week} 周，如需延期也可选择之后日期`}</small></div>
+      {visibleSchedules.map((schedule) => {
+        const canPair = (admin || official) && schedule.canConfigurePairing;
+        const choices = canPair ? (schedule.pairingTeams ?? teams).filter((team) => team.track === schedule.track)
+          .map((team) => ({ value: team.id, label: team.name })) : [];
+        const pairing = pairings[schedule.id] ?? schedule;
+        const unsaved = canPair && (pairing.homeTeamId !== schedule.homeTeamId || pairing.awayTeamId !== schedule.awayTeamId);
+        return <article className={`schedule-row schedule-${schedule.scheduleStatus.toLowerCase()}`} key={schedule.id}>
+        <div className="schedule-match"><span>第 {schedule.week} 周 · {weekCompactRange(schedule.week)} · {schedule.track} 赛道 · {schedule.isPlayoff ? "加赛 · BO1" : schedule.stageLabel ?? `第 ${schedule.slotIndex ?? "-"} 场`}</span><strong>{schedule.pairingConfigured ? `${schedule.home} vs ${schedule.away}` : "等待设置对阵"}</strong><small>{!schedule.pairingConfigured ? "请先设置对阵双方" : schedule.scheduleStatus === "CONFIRMED" ? `已生效：${new Date(schedule.scheduledAt!).toLocaleString("zh-CN", { hour12: false })}` : schedule.stageLabel || schedule.isPlayoff ? "时间待定，等待管理员或裁判设置" : schedule.scheduleStatus === "PROPOSED" ? `${schedule.proposedByTeamName} 提议：${new Date(schedule.proposedScheduledAt!).toLocaleString("zh-CN", { hour12: false })}` : `优先安排在第 ${schedule.week} 周，如需延期也可选择之后日期`}</small></div>
         <div className="schedule-actions">
-          {admin && schedule.canConfigurePairing && <div className="schedule-pairing-controls">
-            <SearchableSelect ariaLabel="搜索主队" value={pairings[schedule.id]?.homeTeamId ?? schedule.homeTeamId} onChange={(value) => setPairings((current) => ({ ...current, [schedule.id]: { homeTeamId: value, awayTeamId: current[schedule.id]?.awayTeamId ?? schedule.awayTeamId } }))} options={teams.filter((team) => team.track === schedule.track).map((team) => ({ value: team.id, label: team.name }))} />
+          {canPair && <div className="schedule-pairing-controls">
+            <SearchableSelect ariaLabel="搜索主队" value={pairing.homeTeamId} onChange={(value) => setPairings((current) => ({ ...current, [schedule.id]: { homeTeamId: value, awayTeamId: pairing.awayTeamId } }))} options={choices} />
             <span>vs</span>
-            <SearchableSelect ariaLabel="搜索客队" value={pairings[schedule.id]?.awayTeamId ?? schedule.awayTeamId} onChange={(value) => setPairings((current) => ({ ...current, [schedule.id]: { homeTeamId: current[schedule.id]?.homeTeamId ?? schedule.homeTeamId, awayTeamId: value } }))} options={teams.filter((team) => team.track === schedule.track).map((team) => ({ value: team.id, label: team.name }))} />
-            <button className="admin-primary" onClick={() => onConfigurePairing?.(schedule.id, pairings[schedule.id]?.homeTeamId ?? schedule.homeTeamId, pairings[schedule.id]?.awayTeamId ?? schedule.awayTeamId)}>{schedule.pairingConfigured ? "修改对阵" : "保存对阵"}</button>
+            <SearchableSelect ariaLabel="搜索客队" value={pairing.awayTeamId} onChange={(value) => setPairings((current) => ({ ...current, [schedule.id]: { homeTeamId: pairing.homeTeamId, awayTeamId: value } }))} options={choices} />
+            <button className="admin-primary" onClick={() => onConfigurePairing?.(schedule.id, pairing.homeTeamId, pairing.awayTeamId)}>{schedule.pairingConfigured ? "修改对阵" : "保存对阵"}</button>
           </div>}
-          {admin && !schedule.canConfigurePairing && schedule.pairingLockReason && <small className="schedule-lock-reason">{schedule.pairingLockReason}</small>}
+          {(admin || official) && schedule.pairingLockReason && <small className="schedule-lock-reason">{schedule.pairingLockReason}</small>}
           {(schedule.canPropose || ((admin || official) && schedule.canAdminReschedule)) && <input type="datetime-local" value={inputValue(schedule)} onChange={(event) => setTimes((current) => ({ ...current, [schedule.id]: event.target.value }))} />}
           {!admin && schedule.canPropose && <button onClick={() => onPropose(schedule.id, inputValue(schedule))}>{schedule.scheduleStatus === "PROPOSED" ? "修改/反提时间" : "提交比赛时间"}</button>}
           {!admin && schedule.canConfirm && <button className="admin-primary" onClick={() => onConfirm(schedule.id)}>确认该时间</button>}
-          {admin && schedule.canAdminReschedule && <button onClick={() => onAdminReschedule?.(schedule.id, inputValue(schedule))}>{schedule.scheduleStatus === "CONFIRMED" ? "管理员修改时间" : "管理员设置时间"}</button>}
-          {official && schedule.canAdminReschedule && <button className="admin-primary" onClick={() => onAdminReschedule?.(schedule.id, inputValue(schedule))}>{schedule.scheduleStatus === "CONFIRMED" ? "裁判修改时间" : "裁判设置时间"}</button>}
+          {(admin || official) && schedule.canAdminReschedule && <button className={official ? "admin-primary" : undefined} disabled={unsaved || !inputValue(schedule)} onClick={() => onAdminReschedule?.(schedule.id, inputValue(schedule))}>{unsaved ? "请先保存对阵" : `${official ? "裁判" : "管理员"}${schedule.scheduleStatus === "CONFIRMED" ? "修改时间" : "设置时间"}`}</button>}
           {admin && schedule.canAdminClearTime && <button className="danger-outline" onClick={() => onAdminClearSchedule?.(schedule.id)}>撤销比赛时间</button>}
           {admin && schedule.canAdminReschedule && onDeleteMatch && <DeleteMatchButton onDelete={() => onDeleteMatch(schedule)} />}
           {schedule.scheduleStatus === "CONFIRMED" && !schedule.canAdminReschedule && <b>时间已锁定</b>}
         </div>
-      </article>)}
+      </article>;
+      })}
       {visibleSchedules.length === 0 && <div className="order-empty">第 {scheduleWeek} 周没有固定对阵</div>}
     </div>
   </section>;
@@ -2196,7 +2216,11 @@ function RefereeSettlementPanel({ markets, statuses, onSettle }: {
   function submit() {
     if (!market) return;
     if (![homeScore, awayScore].every((score) => Number.isInteger(score) && score >= 0)) return;
-    if (isPlayoffMatch(market) && homeScore === awayScore) {
+    if (market.stageLabel && !isValidBo3Score(homeScore, awayScore)) {
+      window.alert(BO3_SCORE_HINT);
+      return;
+    }
+    if (market.options.length === 2 && homeScore === awayScore) {
       window.alert("加赛只有一场，不能出现平局，请录入胜负比分。");
       return;
     }
@@ -2217,7 +2241,7 @@ function RefereeSettlementPanel({ markets, statuses, onSettle }: {
       <em>{resultLabel}</em>
       <span><b>{awayScore}</b><strong>{market.away}</strong></span>
     </div> : <div className="bet-detail-empty">当前没有可结算比赛；比赛会在约定时间自动封盘。</div>}
-    <div className="admin-warning">确认后系统会锁定赛果，并自动结算竞猜和过关订单。比赛胜负不会发放点券。该操作不可撤销。</div>
+    <div className="admin-warning">{market?.stageLabel && BO3_SCORE_HINT}确认后系统会锁定赛果，并自动结算竞猜和过关订单。比赛胜负不会发放点券。该操作不可撤销。</div>
     <button className="admin-primary settlement-submit" disabled={!market} onClick={submit}>确认比分并执行结算</button>
   </section>;
 }
@@ -2463,7 +2487,7 @@ function Admin({
   const selectedPlayoff = editablePlayoffs.find((market) => market.id === matchId);
   const settlementMarket = settlementMarkets.find((market) => market.id === settlementMarketId) ?? settlementMarkets[0];
   const liquidityMarket = openMarkets.find((market) => market.id === liquidityMarketId) ?? openMarkets[0];
-  const settlementIsPlayoff = Boolean(settlementMarket && isPlayoffMatch(settlementMarket));
+  const settlementWinnerOnly = settlementMarket?.options.length === 2;
   const settlementResultLabel = settlementHomeScore === settlementAwayScore ? "平局" : settlementHomeScore > settlementAwayScore ? "主胜" : "客胜";
   const oddsHasDraw = Boolean(closedMarkets.find((market) => market.id === oddsMarketId)?.options.some((option) => option.key === "draw"));
   const perTicketPoolIncrease = ticketPoolContribution(ticket, Math.round(bonusMultiplier * 10_000));
@@ -2716,7 +2740,11 @@ function Admin({
       onNotify("比赛比分必须为不小于 0 的整数。");
       return;
     }
-    if (settlementIsPlayoff && settlementHomeScore === settlementAwayScore) {
+    if (settlementMarket.stageLabel && !isValidBo3Score(settlementHomeScore, settlementAwayScore)) {
+      onNotify(BO3_SCORE_HINT);
+      return;
+    }
+    if (settlementWinnerOnly && settlementHomeScore === settlementAwayScore) {
       onNotify("加赛只有一场，不能出现平局，请录入胜负比分。");
       return;
     }
@@ -2809,7 +2837,7 @@ function Admin({
           <em>{settlementResultLabel}</em>
           <span><b>{settlementAwayScore}</b><strong>{settlementMarket.away}</strong></span>
         </div> : <div className="bet-detail-empty">当前没有可结算比赛，请先将比赛封盘。</div>}
-        <div className="admin-warning">{settlementIsPlayoff ? "加赛只有一场，系统按比分判定主胜或客胜，不能录入平局。" : "系统会根据比分自动判定主胜、平局或客胜。"}确认后将锁定赛果，自动计算中奖订单、返还和奖励，同时更新闯关命中状态并生成钱包流水；比赛胜负不会发放点券。</div>
+        <div className="admin-warning">{settlementMarket?.stageLabel ? BO3_SCORE_HINT : settlementWinnerOnly ? "系统按比分判定主胜或客胜，不能录入平局。" : "系统会根据比分自动判定主胜、平局或客胜。"}确认后将锁定赛果，自动计算中奖订单、返还和奖励，同时更新闯关命中状态并生成钱包流水；比赛胜负不会发放点券。</div>
         <button className="admin-primary settlement-submit" disabled={!settlementMarket} onClick={submitSettlement}>确认比分并执行结算</button>
       </section>
 
@@ -3138,7 +3166,7 @@ function Admin({
         <div className="form-grid">
           <label>每个结果注入<input type="number" min="0" max="1000000" step="1" value={marketOpeningStakeForm} onChange={(event) => setMarketOpeningStakeForm(Number(event.target.value))} /><em>竞猜币</em></label>
         </div>
-        <div className="admin-warning">盘口首次开盘时，主胜、平局、客胜各自动注入该金额，共注入 {money.format(marketOpeningStakeForm * 3)} 竞猜币，并计入奖池、动态赔率和后台净额。设置为 0 可关闭。</div>
+        <div className="admin-warning">常规赛和加赛首次开盘时，每个结果池自动注入该金额，设置为 0 可关闭。淘汰赛单独按主胜、客胜各 {KNOCKOUT_OPENING_STAKE} 竞猜币注入，不受此设置影响。</div>
         <button className="admin-primary" onClick={submitMarketOpeningStake}>保存开盘默认注入</button>
       </section>
       <section className="admin-card">

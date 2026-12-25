@@ -15,6 +15,7 @@ export type Market = {
   week?: number;
   title: string;
   bestOf: 1 | 2 | 3;
+  stageLabel?: string | null;
   isPlayoff?: boolean;
   track: "A" | "B";
   home: string;

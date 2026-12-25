@@ -11,6 +11,7 @@ import {
   SettlementBatchStatus,
 } from "@/generated/prisma/enums";
 import type { Prisma } from "@/generated/prisma/client";
+import { BO3_SCORE_HINT, isKnockoutMatch, isValidBo3Score } from "@/lib/match-format";
 import { calculateParlayPool, ticketPoolContribution } from "@/lib/parlay-pool";
 import { prisma } from "@/lib/prisma";
 import { creditHouseWallet } from "@/lib/services/house-wallet";
@@ -105,6 +106,9 @@ export async function settleMarket(input: {
     });
     if (market.status !== MarketStatus.CLOSED && market.status !== MarketStatus.PENDING_REVIEW) {
       throw new Error(market.status === MarketStatus.SETTLED ? "该比赛已经结算" : "比赛必须先封盘，才能执行结算");
+    }
+    if (isKnockoutMatch(market.match) && !isValidBo3Score(input.homeScore, input.awayScore)) {
+      throw new Error(BO3_SCORE_HINT);
     }
     if ((market.match.bestOf === 1 || market.match.isPlayoff) && input.homeScore === input.awayScore) {
       throw new Error("加赛只有一场，不能出现平局，请录入胜负比分");

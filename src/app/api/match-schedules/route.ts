@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { UserRole } from "@/generated/prisma/enums";
 import { authErrorResponse, requireUser } from "@/lib/auth/session";
-import { confirmMatchTime, listMatchSchedules, proposeMatchTime, scorekeeperRescheduleMatch } from "@/lib/services/match-schedule-service";
+import { configureMatchPairing, confirmMatchTime, isScheduleReferee, listMatchSchedules, proposeMatchTime, scorekeeperRescheduleMatch } from "@/lib/services/match-schedule-service";
 
 export async function GET() {
   try {
@@ -25,14 +25,24 @@ export async function POST(request: Request) {
       z.object({ action: z.literal("PROPOSE"), matchId: z.string().min(1), scheduledAt: z.string().datetime() }),
       z.object({ action: z.literal("CONFIRM"), matchId: z.string().min(1) }),
       z.object({ action: z.literal("RESCHEDULE"), matchId: z.string().min(1), scheduledAt: z.string().datetime() }),
+      z.object({
+        action: z.literal("PAIRING"),
+        matchId: z.string().min(1),
+        homeTeamId: z.string().min(1),
+        awayTeamId: z.string().min(1),
+      }),
     ]).parse(await request.json());
     if (input.action === "PROPOSE") await proposeMatchTime(user, input.matchId, new Date(input.scheduledAt));
     else if (input.action === "CONFIRM") await confirmMatchTime(user, input.matchId);
     else {
-      if (!user.isReferee && user.role !== UserRole.SCOREKEEPER) {
-        return NextResponse.json({ error: "只有裁判可以直接修改比赛时间" }, { status: 403 });
+      if (!isScheduleReferee(user)) {
+        return NextResponse.json({ error: "只有裁判可以直接修改赛程" }, { status: 403 });
       }
-      await scorekeeperRescheduleMatch(user.id, input.matchId, new Date(input.scheduledAt));
+      if (input.action === "PAIRING") {
+        await configureMatchPairing(user, input.matchId, input.homeTeamId, input.awayTeamId);
+      } else {
+        await scorekeeperRescheduleMatch(user, input.matchId, new Date(input.scheduledAt));
+      }
     }
     return NextResponse.json({ data: { saved: true } });
   } catch (error) {

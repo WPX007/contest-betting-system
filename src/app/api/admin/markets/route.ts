@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { adminDeleteMatch } from "@/lib/services/delete-match-service";
 import { debitHouseWallet, seedMarketOpeningLiquidity } from "@/lib/services/house-wallet";
 import { listMarkets } from "@/lib/services/market-service";
-import { adminClearMatchTime, adminConfigureMatchPairing, adminRescheduleMatch } from "@/lib/services/match-schedule-service";
+import { adminClearMatchTime, configureMatchPairing, adminRescheduleMatch } from "@/lib/services/match-schedule-service";
 import { configurePlayoffMatch, createPlayoffMatch } from "@/lib/services/playoff-service";
 import { settleMarket } from "@/lib/services/settlement-service";
 
@@ -178,7 +178,7 @@ export async function PATCH(request: Request) {
         homeTeamId: z.string().min(1),
         awayTeamId: z.string().min(1),
       }).parse(body);
-      await adminConfigureMatchPairing(admin.id, input.matchId, input.homeTeamId, input.awayTeamId);
+      await configureMatchPairing(admin, input.matchId, input.homeTeamId, input.awayTeamId);
       return NextResponse.json({ data: { configured: true } });
     }
     if (action === "CONFIGURE") {
