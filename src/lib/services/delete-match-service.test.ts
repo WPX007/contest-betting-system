@@ -5,12 +5,13 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { adminDeleteMatch } from "./delete-match-service";
 import { placeBet } from "./bet-service";
+import { getHouseTreasuryDetails } from "./house-wallet";
 import { getMarket, listMarkets } from "./market-service";
 import {
   adminClearMatchTime, adminRescheduleMatch, configureMatchPairing, listMatchSchedules,
   proposeMatchTime, scorekeeperRescheduleMatch,
 } from "./match-schedule-service";
-import { createPlayoffMatch } from "./playoff-service";
+import { configurePlayoffMatch, createPlayoffMatch } from "./playoff-service";
 import { currentShanghaiDayKey, getParlayOffer, joinParlay } from "./parlay-service";
 import { refundUserMarketBets, settleMarket } from "./settlement-service";
 
@@ -236,4 +237,136 @@ it("limits referee pairing edits to unlocked knockout slots from week 12", async
     expect(await getMarket(updated.marketId!)).toMatchObject({ bestOf: 3, pool: 1000, options: [{ injectedAmount: 500 }, { injectedAmount: 500 }] });
     await expect(configureMatchPairing(actor, match.id, "b1", "b2")).rejects.toThrow("时间已确认");
   }
+});
+
+it("refreshes upcoming knockout groups independently, then freezes the purchased fixtures and syncs the deadline", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-25T12:00:00+08:00"));
+    const start = new Date("2027-01-12T18:00:00+08:00");
+    await prisma.season.create({ data: {
+      id: "cup", name: "cup", startsAt: new Date("2026-10-12T00:00:00+08:00"), endsAt: start,
+    } });
+    const addPairing = async (track: "A" | "B", slotIndex: number) => {
+      const homeTeamId = `cup-${track}-${slotIndex}-home`;
+      const awayTeamId = `cup-${track}-${slotIndex}-away`;
+      for (const id of [homeTeamId, awayTeamId]) {
+        await prisma.team.create({ data: { id, name: id, track, allianceKey: id } });
+      }
+      const match = await prisma.match.create({ data: {
+        seasonId: "cup", weekNumber: 14, track, slotIndex, homeTeamId, awayTeamId, bestOf: 3,
+      } });
+      await configureMatchPairing(referee, match.id, homeTeamId, awayTeamId);
+      return match;
+    };
+    const offerB = () => getParlayOffer("WEEKLY_B", "week-14-B");
+    const offerA = () => getParlayOffer("WEEKLY_A", "week-14-A");
+    const ticket = (offer: Awaited<ReturnType<typeof getParlayOffer>>) => ({
+      scope: offer.scope, dayKey: offer.dayKey, idempotencyKey: crypto.randomUUID(),
+      selections: offer.markets.map(({ market }) => ({ marketId: market.id, optionId: market.options[0].id })),
+    });
+    const first = await addPairing("B", 1);
+    expect(await offerB()).toMatchObject({ waitingForPairings: true });
+    for (const index of [2, 3, 4]) await addPairing("B", index);
+    await createPlayoffMatch(admin.id, { ...teams, week: 14, scheduledAt: start });
+    expect((await offerA()).markets).toHaveLength(0);
+    const preview = await offerB();
+    expect(preview.markets).toHaveLength(4);
+    expect(preview.markets.every(({ market }) => market.options.length === 2 && market.status === "DRAFT")).toBe(true);
+    expect(preview.waitingForPairings).toBe(false);
+    await expect(getParlayOffer("WEEKLY_B", "week-14-A")).rejects.toThrow("不匹配");
+    await expect(getParlayOffer("WEEKLY_B", "week-10-B")).rejects.toThrow("当前周");
+    await configureMatchPairing(admin, first.id, first.awayTeamId, first.homeTeamId);
+    const updated = await offerB();
+    expect(updated.markets[0].market.match.homeTeamId).toBe(first.awayTeamId);
+    const before = await balance("other");
+    await expect(joinParlay("other", ticket(preview))).rejects.toThrow("选项无效");
+    await expect(joinParlay("other", { ...ticket(updated), selections: ticket(updated).selections.slice(1) })).rejects.toThrow("全部比赛");
+    expect(await balance("other")).toBe(before);
+    expect((await getHouseTreasuryDetails()).parlayRounds.filter((round) => round.dayKey === "week-14-B"))
+      .toMatchObject([{ marketCount: 4, entryCount: 0 }]);
+    const { entry } = await joinParlay("other", ticket(updated));
+    expect(entry.legs).toHaveLength(4);
+    expect(await balance("other")).toBe(before - updated.ticketStake);
+    await expect(configureMatchPairing(admin, first.id, first.homeTeamId, first.awayTeamId)).rejects.toThrow("过关订单");
+    await scorekeeperRescheduleMatch(referee, first.id, start);
+    expect(await offerB()).toMatchObject({ id: entry.roundId, closesAt: start, _count: { entries: 1 } });
+    await addPairing("A", 1);
+    await addPairing("A", 2);
+    const otherGroup = await offerA();
+    expect(otherGroup.markets).toHaveLength(2);
+    expect((await joinParlay("other", ticket(otherGroup))).entry.legs).toHaveLength(2);
+    expect((await offerB()).markets).toHaveLength(4);
+    expect((await getParlayOffer("WEEKLY_B", "week-15-B")).markets).toHaveLength(0);
+    expect((await getHouseTreasuryDetails()).parlayRounds.filter((round) => round.dayKey === "week-14-B"))
+      .toMatchObject([{ marketCount: 4, entryCount: 1 }]);
+    const current = await prisma.match.findUniqueOrThrow({ where: { id: first.id } });
+    await adminDeleteMatch(admin.id, first.id, current.updatedAt.toISOString());
+    const partial = await offerB();
+    expect(partial.markets).toHaveLength(3);
+    expect(partial.waitingForPairings).toBe(true);
+    await expect(joinParlay("other", ticket(partial))).rejects.toThrow("尚未设置完整");
+    const replacement = await prisma.match.findFirstOrThrow({
+      where: { seasonId: "cup", weekNumber: 14, track: "B", slotIndex: 1 },
+    });
+    await configureMatchPairing(referee, replacement.id, first.homeTeamId, first.awayTeamId);
+    const restored = await offerB();
+    expect(restored).toMatchObject({ waitingForPairings: false, id: null });
+    expect(restored.markets).toHaveLength(4);
+    expect(restored.markets[0].market.matchId).toBe(replacement.id);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps BO1 bets, top-ups, liquidity and paid tickets when either role changes the start time", async () => {
+  const dayKey = currentShanghaiDayKey(new Date(Date.now() + 5 * 86_400_000));
+  const at = (hour: number) => new Date(`${dayKey}T${hour}:00:00+08:00`);
+  const input = { ...teams, week: 11, scheduledAt: at(16) };
+  const market = await createPlayoffMatch(admin.id, input);
+  for (const hour of [17, 18]) await createPlayoffMatch(admin.id, { ...input, scheduledAt: at(hour) });
+  const offer = await getParlayOffer("DAILY", dayKey);
+  const selections = offer.markets.map(({ market }) => ({ marketId: market.id, optionId: market.options[0].id }));
+  const { entry } = await joinParlay("player", { dayKey, selections, idempotencyKey: crypto.randomUUID() });
+  const selection = selections.find((item) => item.marketId === market.id)!;
+  for (const stake of [100, 50]) {
+    await placeBet("player", { ...selection, stake, idempotencyKey: crypto.randomUUID() });
+  }
+  const snapshot = async () => ({
+    player: await balance("player"),
+    house: await balance("admin"),
+    bets: await prisma.bet.findMany({ where: { marketId: market.id }, orderBy: { id: "asc" } }),
+    options: await prisma.marketOption.findMany({ where: { marketId: market.id }, orderBy: { id: "asc" } }),
+    ticket: await prisma.parlayEntry.findUniqueOrThrow({ where: { id: entry.id }, include: { legs: true } }),
+    ledger: await prisma.ledgerEntry.count(),
+  });
+  const before = await snapshot();
+  expect(before.bets).toHaveLength(2);
+  await adminRescheduleMatch(admin.id, market.matchId, at(19));
+  expect((await getParlayOffer("DAILY", dayKey)).closesAt).toEqual(at(17));
+  expect(await configurePlayoffMatch(admin.id, market.id, { ...input, scheduledAt: at(15) })).toEqual({ refundedBets: 0 });
+  expect((await getParlayOffer("DAILY", dayKey)).closesAt).toEqual(at(15));
+  await scorekeeperRescheduleMatch(referee, market.matchId, at(14));
+  expect(await getMarket(market.id)).toMatchObject({
+    scheduledAt: at(14).toISOString(), closesAt: at(14).toISOString(), pool: 1150, state: "OPEN",
+  });
+  expect((await getParlayOffer("DAILY", dayKey)).closesAt).toEqual(at(14));
+  await expect(configurePlayoffMatch(admin.id, market.id, { ...input, homeTeamId: "away", awayTeamId: "home" }))
+    .rejects.toThrow("不能更换队伍");
+  expect(await snapshot()).toEqual(before);
+});
+
+it("preserves a BO1 stake across a week change but refunds it on a team change", async () => {
+  const input = { ...teams, week: 11, scheduledAt };
+  const market = await createPlayoffMatch(admin.id, input);
+  const before = await balance("other");
+  const optionId = (await getMarket(market.id))!.options[0].id;
+  await placeBet("other", { marketId: market.id, optionId, stake: 100, idempotencyKey: crypto.randomUUID() });
+  const moved = { ...input, week: 12, scheduledAt: new Date(scheduledAt.getTime() + 7 * 86_400_000) };
+  expect(await configurePlayoffMatch(admin.id, market.id, moved)).toEqual({ refundedBets: 0 });
+  expect(await getMarket(market.id)).toMatchObject({ week: 12, pool: 1100 });
+  expect(await balance("other")).toBe(before - 100);
+  expect(await configurePlayoffMatch(admin.id, market.id, { ...moved, homeTeamId: "away", awayTeamId: "home" }))
+    .toEqual({ refundedBets: 1 });
+  expect(await balance("other")).toBe(before);
 });

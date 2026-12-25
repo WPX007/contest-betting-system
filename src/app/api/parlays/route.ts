@@ -10,6 +10,7 @@ function offerView(offer: Awaited<ReturnType<typeof getParlayOffer>>) {
     id: offer.id,
     scope: offer.scope,
     dayKey: offer.dayKey,
+    waitingForPairings: offer.waitingForPairings,
     ticketStake: offer.ticketStake,
     basePool: offer.basePool,
     pool: calculateParlayPool({

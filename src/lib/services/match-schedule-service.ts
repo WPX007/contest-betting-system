@@ -1,23 +1,10 @@
 import { MatchScheduleStatus, MarketStatus, UserRole } from "@/generated/prisma/enums";
-import type { Prisma } from "@/generated/prisma/client";
 import { REGULAR_SEASON_WEEKS } from "@/lib/fixed-schedule";
 import { isKnockoutMatch, isPlayoffMatch, KNOCKOUT_BEST_OF, marketOptionLabels, marketTitleForMatch, matchFormatLabel } from "@/lib/match-format";
 import { prisma } from "@/lib/prisma";
 import { reverseMarketLiquidity, seedMarketOpeningLiquidity } from "@/lib/services/house-wallet";
+import { reschedulePlayoff, syncOpenParlayDeadlines } from "@/lib/services/market-timing";
 import { refundActiveMarketBets } from "@/lib/services/settlement-service";
-
-async function syncOpenParlayDeadlines(tx: Prisma.TransactionClient, marketId: string) {
-  const rounds = await tx.parlayRound.findMany({
-    where: { status: "OPEN", markets: { some: { marketId } } },
-    include: { markets: { include: { market: { select: { closesAt: true } } } } },
-  });
-  for (const round of rounds) {
-    const closesAt = new Date(Math.min(...round.markets.map((item) => item.market.closesAt.getTime())));
-    if (closesAt.getTime() !== round.closesAt.getTime()) {
-      await tx.parlayRound.update({ where: { id: round.id }, data: { closesAt } });
-    }
-  }
-}
 
 function assertFutureWeekTime(match: { weekNumber: number; bestOf: number; isPlayoff: boolean; season: { startsAt: Date } }, scheduledAt: Date) {
   if (Number.isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) throw new Error("比赛时间必须晚于当前时间");
@@ -194,16 +181,24 @@ export async function configureMatchPairing(actor: ScheduleActor, matchId: strin
         awayScore: null,
       },
     });
+    const weekEnd = new Date(match.season.startsAt.getTime() + match.weekNumber * 7 * 86_400_000);
+    const options = marketOptionLabels(homeTeam.name, awayTeam.name, knockout);
     if (market) {
-      const weekEnd = new Date(match.season.startsAt.getTime() + match.weekNumber * 7 * 86_400_000);
       await tx.market.update({
         where: { id: market.id },
         data: { status: MarketStatus.DRAFT, closesAt: weekEnd, closedAt: null },
       });
       await tx.marketOption.deleteMany({ where: { marketId: market.id } });
       await tx.marketOption.createMany({
-        data: marketOptionLabels(homeTeam.name, awayTeam.name, knockout)
-          .map((option) => ({ marketId: market.id, ...option })),
+        data: options.map((option) => ({ marketId: market.id, ...option })),
+      });
+    } else if (knockout) {
+      // The weekly offer needs option IDs as soon as the pairing is saved.
+      await tx.market.create({
+        data: {
+          matchId: match.id, title: marketTitleForMatch(match.weekNumber, false),
+          status: MarketStatus.DRAFT, opensAt: now, closesAt: weekEnd, options: { create: options },
+        },
       });
     }
     await tx.auditLog.create({
@@ -308,6 +303,9 @@ async function rescheduleMatch(actorId: string, matchId: string, scheduledAt: Da
     if (!playoff && !match.pairingConfiguredAt) throw new Error("请先设置该固定场次的对阵双方");
     const knockout = isKnockoutMatch(match);
     assertFutureWeekTime(match, scheduledAt);
+    if (playoff && match.markets[0]) {
+      return reschedulePlayoff(tx, match.markets[0], scheduledAt, actorId, auditAction);
+    }
     await tx.match.update({
       where: { id: match.id },
       data: {

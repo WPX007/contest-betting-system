@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@/generated/prisma/client";
 import {
   AssetType,
   LedgerReason,
@@ -12,7 +13,9 @@ import {
   UserRole,
 } from "@/generated/prisma/enums";
 import { assertOwnTeamBetOption } from "@/lib/betting-service";
-import { currentCompetitionWeek, weeklyParlayKey } from "@/lib/competition-week";
+import { COMPETITION_WEEK_COUNT, currentCompetitionWeek, weeklyParlayKey } from "@/lib/competition-week";
+import { MATCHES_PER_TRACK_WEEK, REGULAR_SEASON_WEEKS } from "@/lib/fixed-schedule";
+import { PLAYOFF_BEST_OF } from "@/lib/match-format";
 import { prisma } from "@/lib/prisma";
 import { basePoolForMarketCount } from "@/lib/parlay-pool";
 import { closeDueMarkets } from "@/lib/services/market-service";
@@ -21,7 +24,7 @@ const joinParlaySchema = z.object({
   idempotencyKey: z.string().uuid(),
   scope: z.enum(["DAILY", "WEEKLY_A", "WEEKLY_B"]).default("DAILY"),
   dayKey: z.string().min(1),
-  selections: z.array(z.object({ marketId: z.string().min(1), optionId: z.string().min(1) })).min(3),
+  selections: z.array(z.object({ marketId: z.string().min(1), optionId: z.string().min(1) })).min(2),
 });
 
 function shanghaiDayRange(dayKey: string) {
@@ -58,29 +61,45 @@ export async function getParlayOffer(scope: ParlayScope = ParlayScope.DAILY, req
     },
   });
   if (existing?.status === ParlayRoundStatus.VOIDED) throw new Error("该期过关已作废");
-  if (existing) return existing;
+  if (existing) return { ...existing, waitingForPairings: false };
+  return buildParlayOffer(prisma, scope, dayKey);
+}
+
+// Preview and first purchase must resolve the same fixtures. Only a paid round is frozen.
+async function buildParlayOffer(db: Prisma.TransactionClient, scope: ParlayScope, dayKey: string) {
+  const weeklyTrack = scope === ParlayScope.WEEKLY_A ? Track.A : scope === ParlayScope.WEEKLY_B ? Track.B : null;
+  const isWeekly = scope !== ParlayScope.DAILY;
   const week = isWeekly ? Number(dayKey.match(/^week-(\d+)/)?.[1]) : null;
-  if (isWeekly && (!Number.isInteger(week) || week !== currentCompetitionWeek())) throw new Error("本周串关仅开放当前周");
+  const knockout = Boolean(weeklyTrack && week && week > REGULAR_SEASON_WEEKS && week <= COMPETITION_WEEK_COUNT);
+  if (isWeekly && !knockout && week !== currentCompetitionWeek()) throw new Error("常规赛过关仅开放当前周");
   if (weeklyTrack && dayKey !== weeklyParlayKey(week!, weeklyTrack)) throw new Error("本周串关赛道与期次不匹配");
   const range = !isWeekly ? shanghaiDayRange(dayKey) : null;
-  const [markets, config] = await Promise.all([
-    prisma.market.findMany({
+  const [candidates, config] = await Promise.all([
+    db.market.findMany({
       where: isWeekly
         ? {
             status: { not: MarketStatus.VOIDED },
-            match: { weekNumber: week ?? -1, pairingConfiguredAt: { not: null }, isPlayoff: false, ...(weeklyTrack ? { track: weeklyTrack } : {}) },
+            match: {
+              weekNumber: week ?? -1, status: { not: "CANCELLED" }, isPlayoff: false, bestOf: { not: PLAYOFF_BEST_OF },
+              ...(weeklyTrack && { track: weeklyTrack }),
+              ...(!knockout && { pairingConfiguredAt: { not: null } }),
+            },
           }
         : {
             status: MarketStatus.OPEN,
             match: { scheduleStatus: MatchScheduleStatus.CONFIRMED, scheduledAt: { gte: range!.start, lt: range!.end } },
           },
       include: { match: { include: { homeTeam: true, awayTeam: true } }, options: true },
-      orderBy: { closesAt: "asc" },
+      orderBy: [{ closesAt: "asc" }, { match: { slotIndex: "asc" } }, { id: "asc" }],
     }),
-    prisma.parlayConfig.findUniqueOrThrow({ where: { id: "default" } }),
+    db.parlayConfig.findUniqueOrThrow({ where: { id: "default" } }),
   ]);
-  const requiredMarketCount = weeklyTrack ? 6 : 12;
-  const eligibleMarkets = isWeekly && markets.length !== requiredMarketCount ? [] : markets;
+  const markets = knockout ? candidates.filter((market) => market.match.pairingConfiguredAt) : candidates;
+  const requiredMarketCount = weeklyTrack ? MATCHES_PER_TRACK_WEEK : 2 * MATCHES_PER_TRACK_WEEK;
+  const waitingForPairings = knockout
+    ? markets.length < 2 || markets.length !== candidates.length
+    : isWeekly && markets.length !== requiredMarketCount;
+  const eligibleMarkets = !knockout && waitingForPairings ? [] : markets;
   const weeklyConfig = scope === ParlayScope.WEEKLY_B
     ? {
         ticketStake: config.weeklyBTicketStake,
@@ -96,6 +115,7 @@ export async function getParlayOffer(scope: ParlayScope = ParlayScope.DAILY, req
     id: null,
     dayKey,
     scope,
+    waitingForPairings,
     ticketStake: isWeekly ? weeklyConfig.ticketStake : config.ticketStake,
     basePool: isWeekly ? weeklyConfig.basePool : basePoolForMarketCount({
       three: config.basePool,
@@ -134,56 +154,19 @@ export async function joinParlay(userId: string, rawInput: unknown) {
       include: { markets: { orderBy: { position: "asc" } } },
     });
     if (!round) {
-      const weeklyTrack = scope === ParlayScope.WEEKLY_A ? Track.A : scope === ParlayScope.WEEKLY_B ? Track.B : null;
-      const isWeekly = scope !== ParlayScope.DAILY;
-      const week = isWeekly ? Number(input.dayKey.match(/^week-(\d+)/)?.[1]) : null;
-      if (isWeekly && (!Number.isInteger(week) || week !== currentCompetitionWeek())) throw new Error("本周串关仅开放当前周");
-      if (weeklyTrack && input.dayKey !== weeklyParlayKey(week!, weeklyTrack)) throw new Error("本周串关赛道与期次不匹配");
-      const range = !isWeekly ? shanghaiDayRange(input.dayKey) : null;
-      const [markets, config] = await Promise.all([
-        tx.market.findMany({
-          where: isWeekly
-            ? {
-                status: { not: MarketStatus.VOIDED },
-                match: { weekNumber: week ?? -1, pairingConfiguredAt: { not: null }, isPlayoff: false, ...(weeklyTrack ? { track: weeklyTrack } : {}) },
-              }
-            : {
-                status: MarketStatus.OPEN,
-                match: { scheduleStatus: MatchScheduleStatus.CONFIRMED, scheduledAt: { gte: range!.start, lt: range!.end } },
-              },
-          orderBy: { closesAt: "asc" },
-        }),
-        tx.parlayConfig.findUniqueOrThrow({ where: { id: "default" } }),
-      ]);
-      const requiredMarketCount = weeklyTrack ? 6 : 12;
-      if (isWeekly && markets.length !== requiredMarketCount) throw new Error(`本周 ${weeklyTrack ?? ""} 组 ${requiredMarketCount} 场比赛时间尚未全部确认，暂不能创建本周串关`);
-      if (!isWeekly && markets.length < 3) throw new Error("当天不足 3 场可用比赛，不能创建今日过关");
-      const weeklyConfig = scope === ParlayScope.WEEKLY_B
-        ? {
-            ticketStake: config.weeklyBTicketStake,
-            basePool: config.weeklyBBasePool,
-            ticketPoolBonusBps: config.weeklyBTicketPoolBonusBps,
-          }
-        : {
-            ticketStake: config.weeklyTicketStake,
-            basePool: config.weeklyBasePool,
-            ticketPoolBonusBps: config.weeklyTicketPoolBonusBps,
-          };
+      const offer = await buildParlayOffer(tx, scope, input.dayKey);
+      if (offer.waitingForPairings) throw new Error("该组对阵尚未设置完整或不足 2 场，暂不能参与过关");
+      if (scope === ParlayScope.DAILY && offer.markets.length < 3) throw new Error("当天不足 3 场可用比赛，不能创建今日过关");
       round = await tx.parlayRound.create({
         data: {
           dayKey: input.dayKey,
           scope,
-          ticketStake: isWeekly ? weeklyConfig.ticketStake : config.ticketStake,
-          basePool: isWeekly ? weeklyConfig.basePool : basePoolForMarketCount({
-            three: config.basePool,
-            four: config.basePool4,
-            five: config.basePool5,
-            sixPlus: config.basePool6Plus,
-          }, markets.length),
-          ticketPoolBonusBps: isWeekly ? weeklyConfig.ticketPoolBonusBps : config.ticketPoolBonusBps,
-          closesAt: markets[0].closesAt,
+          ticketStake: offer.ticketStake,
+          basePool: offer.basePool,
+          ticketPoolBonusBps: offer.ticketPoolBonusBps,
+          closesAt: offer.closesAt,
           markets: {
-            create: markets.map((market, position) => ({ marketId: market.id, position })),
+            create: offer.markets.map(({ market, position }) => ({ marketId: market.id, position })),
           },
         },
         include: { markets: { orderBy: { position: "asc" } } },
@@ -212,6 +195,7 @@ export async function joinParlay(userId: string, rawInput: unknown) {
       const market = selectedMarkets.find((item) => item.id === selection.marketId);
       const option = validOptions.find((item) => item.id === selection.optionId);
       if (!market || !option) throw new Error("过关选项无效");
+      if (market.status !== MarketStatus.OPEN && market.status !== MarketStatus.DRAFT) throw new Error("本期过关已截止");
       const optionKey = option.label.startsWith(market.match.homeTeam.name)
         ? "home"
         : option.label.includes("平局")

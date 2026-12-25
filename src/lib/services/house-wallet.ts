@@ -1,6 +1,7 @@
 import { AssetType, BetStatus, LedgerReason, MarketStatus, ParlayRoundStatus, ParlayScope, UserRole } from "@/generated/prisma/enums";
 import { Prisma } from "@/generated/prisma/client";
-import { currentCompetitionWeek, weeklyParlayKey } from "@/lib/competition-week";
+import { COMPETITION_WEEK_COUNT, currentCompetitionWeek, weeklyParlayKey } from "@/lib/competition-week";
+import { REGULAR_SEASON_WEEKS } from "@/lib/fixed-schedule";
 import { isKnockoutMatch, KNOCKOUT_OPENING_STAKE } from "@/lib/match-format";
 import { calculateParlayPool, ticketPoolContribution } from "@/lib/parlay-pool";
 import { prisma } from "@/lib/prisma";
@@ -199,6 +200,27 @@ export async function displayBalanceForUser(user: {
   return (await getHouseTreasury()).total;
 }
 
+async function pendingWeeklyOffers(rounds: Array<{ scope: string; dayKey: string }>) {
+  const current = currentCompetitionWeek();
+  const groups = await prisma.match.findMany({
+    where: {
+      pairingConfiguredAt: { not: null }, isPlayoff: false, status: { not: "CANCELLED" },
+      OR: [{ weekNumber: current }, { weekNumber: { gt: Math.max(current, REGULAR_SEASON_WEEKS), lte: COMPETITION_WEEK_COUNT } }],
+    },
+    select: { weekNumber: true, track: true },
+    distinct: ["weekNumber", "track"],
+  });
+  const offers = [];
+  for (const { weekNumber, track } of groups) {
+    const scope = track === "A" ? ParlayScope.WEEKLY_A : ParlayScope.WEEKLY_B;
+    const key = weeklyParlayKey(weekNumber, track);
+    if (rounds.some((round) => round.scope === scope && round.dayKey === key)) continue;
+    const offer = await getParlayOffer(scope, key);
+    if (!offer.id && !offer.waitingForPairings && offer.closesAt > new Date()) offers.push(offer);
+  }
+  return offers;
+}
+
 export async function getHouseTreasury(): Promise<HouseTreasury> {
   await syncSettledHouseRake();
   const house = await getHouseUser();
@@ -247,21 +269,14 @@ export async function getHouseTreasury(): Promise<HouseTreasury> {
     const extra = ticketPoolContribution(offer.ticketStake, offer.ticketPoolBonusBps) - offer.ticketStake;
     parlayTicketBonus += extra * offer._count.entries;
   }
-  for (const weekly of [
-    { scope: ParlayScope.WEEKLY_A, key: weeklyParlayKey(currentCompetitionWeek(), "A") },
-    { scope: ParlayScope.WEEKLY_B, key: weeklyParlayKey(currentCompetitionWeek(), "B") },
-  ]) {
-    if (!rounds.some((round) => round.scope === weekly.scope && round.dayKey === weekly.key)) {
-      const offer = await getParlayOffer(weekly.scope, weekly.key);
-      if (offer.markets.length !== 6 || offer.closesAt <= new Date()) continue;
-      parlayPool += calculateParlayPool({
-        basePool: offer.basePool,
-        carryover: offer.carryover,
-        ticketStake: offer.ticketStake,
-        ticketPoolBonusBps: offer.ticketPoolBonusBps,
-        entryCount: offer._count.entries,
-      });
-    }
+  for (const offer of await pendingWeeklyOffers(rounds)) {
+    parlayPool += calculateParlayPool({
+      basePool: offer.basePool,
+      carryover: offer.carryover,
+      ticketStake: offer.ticketStake,
+      ticketPoolBonusBps: offer.ticketPoolBonusBps,
+      entryCount: offer._count.entries,
+    });
   }
   return {
     rake,
@@ -345,35 +360,28 @@ export async function getHouseTreasuryDetails(): Promise<HouseTreasuryDetails> {
       closesAt: offer.closesAt.toISOString(),
     });
   }
-  for (const weekly of [
-    { scope: ParlayScope.WEEKLY_A, key: weeklyParlayKey(currentCompetitionWeek(), "A") },
-    { scope: ParlayScope.WEEKLY_B, key: weeklyParlayKey(currentCompetitionWeek(), "B") },
-  ]) {
-    if (!parlayRounds.some((round) => round.scope === weekly.scope && round.dayKey === weekly.key)) {
-      const offer = await getParlayOffer(weekly.scope, weekly.key);
-      if (offer.markets.length !== 6 || offer.closesAt <= new Date()) continue;
-      const ticketContribution = ticketPoolContribution(offer.ticketStake, offer.ticketPoolBonusBps);
-      parlayRounds.push({
-        dayKey: offer.dayKey,
-        scope: offer.scope,
-        status: offer.status,
-        marketCount: offer.markets.length,
-        entryCount: offer._count.entries,
+  for (const offer of await pendingWeeklyOffers(parlayRounds)) {
+    const ticketContribution = ticketPoolContribution(offer.ticketStake, offer.ticketPoolBonusBps);
+    parlayRounds.push({
+      dayKey: offer.dayKey,
+      scope: offer.scope,
+      status: offer.status,
+      marketCount: offer.markets.length,
+      entryCount: offer._count.entries,
+      basePool: offer.basePool,
+      carryover: offer.carryover,
+      ticketStake: offer.ticketStake,
+      ticketContribution,
+      ticketBonus: 0,
+      pool: calculateParlayPool({
         basePool: offer.basePool,
         carryover: offer.carryover,
         ticketStake: offer.ticketStake,
-        ticketContribution,
-        ticketBonus: 0,
-        pool: calculateParlayPool({
-          basePool: offer.basePool,
-          carryover: offer.carryover,
-          ticketStake: offer.ticketStake,
-          ticketPoolBonusBps: offer.ticketPoolBonusBps,
-          entryCount: offer._count.entries,
-        }),
-        closesAt: offer.closesAt.toISOString(),
-      });
-    }
+        ticketPoolBonusBps: offer.ticketPoolBonusBps,
+        entryCount: offer._count.entries,
+      }),
+      closesAt: offer.closesAt.toISOString(),
+    });
   }
   return {
     ...treasury,

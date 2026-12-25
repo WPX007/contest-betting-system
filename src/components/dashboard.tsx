@@ -3,6 +3,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { weekOptions, type Market } from "@/lib/demo-data";
+import { weeklyParlayKey } from "@/lib/competition-week";
+import { REGULAR_SEASON_WEEKS } from "@/lib/fixed-schedule";
 import { BO3_SCORE_HINT, isPlayoffMatch, isValidBo3Score, KNOCKOUT_OPENING_STAKE, matchFormatLabel } from "@/lib/match-format";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { ticketPoolContribution, type ParlayBasePools } from "@/lib/parlay-pool";
@@ -145,6 +147,8 @@ type TeamImportPreview = {
 };
 type ParlayOffer = {
   scope: "DAILY" | "WEEKLY" | "WEEKLY_A" | "WEEKLY_B";
+  dayKey: string;
+  waitingForPairings: boolean;
   status: string;
   ticketStake: number;
   basePool: number;
@@ -268,6 +272,17 @@ function competitionWeekForDate(value: Date | string) {
 
 function currentCompetitionWeek() {
   return competitionWeekForDate(new Date());
+}
+
+function weeklyOfferWeek(selectedWeek: number) {
+  return selectedWeek > REGULAR_SEASON_WEEKS ? selectedWeek : currentCompetitionWeek();
+}
+
+function preferredWeeklyMode(week: number, markets: Market[], mode: ParlayMode = "WEEKLY_A"): ParlayMode {
+  if (week <= REGULAR_SEASON_WEEKS) return mode;
+  const tracks = new Set(markets.filter((market) => market.week === week && market.stageLabel).map((market) => market.track));
+  if (tracks.size === 1) return tracks.has("B") ? "WEEKLY_B" : "WEEKLY_A";
+  return mode === "DAILY" ? "WEEKLY_A" : mode;
 }
 
 function marketDisplayWeek(market: Market) {
@@ -469,25 +484,10 @@ export function Dashboard() {
   const [ticketPoolBonusMultiplier, setTicketPoolBonusMultiplier] = useState(0.5);
   const [parlayTicketContribution, setParlayTicketContribution] = useState(150);
   const [weeklyParlayConfig, setWeeklyParlayConfig] = useState<WeeklyParlayConfig>({ ticket: 100, basePool: 12_000, bonusMultiplier: 0.5 });
-  const [weeklyParlayTicket, setWeeklyParlayTicket] = useState(100);
-  const [weeklyParlayPool, setWeeklyParlayPool] = useState(12_000);
-  const [weeklyParlayContribution, setWeeklyParlayContribution] = useState(150);
-  const [weeklyParlayAvailableMarkets, setWeeklyParlayAvailableMarkets] = useState<ParlayOffer["markets"]>([]);
-  const [weeklyParlayClosesAt, setWeeklyParlayClosesAt] = useState<string | null>(null);
-  const [weeklyParlayJoinedCount, setWeeklyParlayJoinedCount] = useState(0);
-  const [weeklyParlayFrozen, setWeeklyParlayFrozen] = useState(false);
-  const [weeklyParlayJoined, setWeeklyParlayJoined] = useState(false);
-  const [weeklyParlaySelections, setWeeklyParlaySelections] = useState<Record<string, string>>({});
+  const [weeklyOffers, setWeeklyOffers] = useState<Record<"A" | "B", ParlayOffer> | null>(null);
+  const weeklyRequest = useRef(0);
+  const [weeklySelections, setWeeklySelections] = useState<Record<string, string>>({});
   const [weeklyBParlayConfig, setWeeklyBParlayConfig] = useState<WeeklyParlayConfig>({ ticket: 100, basePool: 12_000, bonusMultiplier: 0.5 });
-  const [weeklyBParlayTicket, setWeeklyBParlayTicket] = useState(100);
-  const [weeklyBParlayPool, setWeeklyBParlayPool] = useState(12_000);
-  const [weeklyBParlayContribution, setWeeklyBParlayContribution] = useState(150);
-  const [weeklyBParlayAvailableMarkets, setWeeklyBParlayAvailableMarkets] = useState<ParlayOffer["markets"]>([]);
-  const [weeklyBParlayClosesAt, setWeeklyBParlayClosesAt] = useState<string | null>(null);
-  const [weeklyBParlayJoinedCount, setWeeklyBParlayJoinedCount] = useState(0);
-  const [weeklyBParlayFrozen, setWeeklyBParlayFrozen] = useState(false);
-  const [weeklyBParlayJoined, setWeeklyBParlayJoined] = useState(false);
-  const [weeklyBParlaySelections, setWeeklyBParlaySelections] = useState<Record<string, string>>({});
   const [ratios, setRatios] = useState<RatioConfig>({ returnPercent: 25, recoveryPercent: 5, prizePercent: 70 });
   const [dailyCheckinReward, setDailyCheckinReward] = useState(400);
   const [marketOpeningStake, setMarketOpeningStake] = useState(500);
@@ -631,27 +631,21 @@ export function Dashboard() {
     [visibleMarkets],
   );
   const parlayMarkets = parlayMarketIds.length > 0 ? allConfiguredMarkets.filter((market) => parlayMarketIds.includes(market.id)) : todayMarkets;
-  const weeklyOfferMarketView = (offerMarket: ParlayOffer["markets"][number]) => allConfiguredMarkets.find((market) => market.id === offerMarket.id) ?? {
-    ...offerMarket,
-    time: offerMarket.scheduledAt
-      ? new Date(offerMarket.scheduledAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })
-      : "时间待确认",
-  };
-  const weeklyParlayMarkets = weeklyParlayAvailableMarkets.map(weeklyOfferMarketView);
-  const weeklyBParlayMarkets = weeklyBParlayAvailableMarkets.map(weeklyOfferMarketView);
-  const weeklyParlayClosed = weeklyParlayClosesAt ? Date.now() >= new Date(weeklyParlayClosesAt).getTime() : true;
-  const weeklyBParlayClosed = weeklyBParlayClosesAt ? Date.now() >= new Date(weeklyBParlayClosesAt).getTime() : true;
   const activeWeeklyTrack = parlayMode === "WEEKLY_B" ? "B" : "A";
-  const activeWeeklyMarkets = parlayMode === "WEEKLY_B" ? weeklyBParlayMarkets : weeklyParlayMarkets;
-  const activeWeeklyTicket = parlayMode === "WEEKLY_B" ? weeklyBParlayTicket : weeklyParlayTicket;
-  const activeWeeklyPool = parlayMode === "WEEKLY_B" ? weeklyBParlayPool : weeklyParlayPool;
-  const activeWeeklyContribution = parlayMode === "WEEKLY_B" ? weeklyBParlayContribution : weeklyParlayContribution;
-  const activeWeeklyClosesAt = parlayMode === "WEEKLY_B" ? weeklyBParlayClosesAt : weeklyParlayClosesAt;
-  const activeWeeklyJoinedCount = parlayMode === "WEEKLY_B" ? weeklyBParlayJoinedCount : weeklyParlayJoinedCount;
-  const activeWeeklyFrozen = parlayMode === "WEEKLY_B" ? weeklyBParlayFrozen : weeklyParlayFrozen;
-  const activeWeeklyJoined = parlayMode === "WEEKLY_B" ? weeklyBParlayJoined : weeklyParlayJoined;
-  const activeWeeklyClosed = parlayMode === "WEEKLY_B" ? weeklyBParlayClosed : weeklyParlayClosed;
-  const activeWeeklySelections = parlayMode === "WEEKLY_B" ? weeklyBParlaySelections : weeklyParlaySelections;
+  const offerWeek = weeklyOfferWeek(selectedWeek);
+  const weeklyLabel = offerWeek > REGULAR_SEASON_WEEKS ? `第 ${offerWeek} 周淘汰赛` : "本周";
+  const groupLabel = `${weeklyLabel} ${activeWeeklyTrack} 组`;
+  const weeklyOffer = weeklyOffers?.[activeWeeklyTrack];
+  const activeOffer = weeklyOffer?.dayKey === weeklyParlayKey(offerWeek, activeWeeklyTrack) ? weeklyOffer : null;
+  const activeWeeklyMarkets = activeOffer?.markets ?? [];
+  const activeWeeklyJoined = activeOffer?.frozen && parlayOrders.some((order) =>
+    order.scope === parlayMode && order.dayKey === activeOffer.dayKey && order.status === "ACTIVE");
+  const activeWeeklyClosed = !!activeOffer && !activeOffer.waitingForPairings && (
+    activeOffer.status !== "OPEN" || new Date(activeOffer.closesAt).getTime() <= Date.now()
+    || activeWeeklyMarkets.some((market) => market.status !== "OPEN" && market.status !== "DRAFT")
+  );
+  const selectedWeeklyCount = activeWeeklyMarkets.filter((market) =>
+    market.options.some((option) => option.id === weeklySelections[market.id])).length;
   const candidateDeadline = todayMarkets.length > 0
     ? Math.min(...todayMarkets.map((market) => marketTimeOrder(market.time) % (24 * 60)))
     : 0;
@@ -710,11 +704,20 @@ export function Dashboard() {
     }
   }
 
+  async function loadWeeklyOffers(selected = selectedWeekRef.current) {
+    const week = weeklyOfferWeek(selected);
+    const request = ++weeklyRequest.current;
+    const [A, B] = await Promise.all([
+      apiRequest<ParlayOffer>(`/api/parlays?scope=weekly_a&period=${weeklyParlayKey(week, "A")}`),
+      apiRequest<ParlayOffer>(`/api/parlays?scope=weekly_b&period=${weeklyParlayKey(week, "B")}`),
+    ]);
+    if (request === weeklyRequest.current) setWeeklyOffers({ A, B });
+  }
+
   async function loadParlayStatus() {
-    const [offer, weeklyAOffer, weeklyBOffer] = await Promise.all([
+    const [offer] = await Promise.all([
       apiRequest<ParlayOffer>("/api/parlays?scope=daily"),
-      apiRequest<ParlayOffer>("/api/parlays?scope=weekly_a"),
-      apiRequest<ParlayOffer>("/api/parlays?scope=weekly_b"),
+      loadWeeklyOffers(),
     ]);
     setParlayTicket(offer.ticketStake);
     setParlayPool(offer.pool);
@@ -723,20 +726,6 @@ export function Dashboard() {
     setParlayMarketIds(offer.markets.map((market) => market.id));
     setParlayFrozen(offer.frozen);
     setParlayJoinedCount(offer.joinedCount);
-    setWeeklyParlayTicket(weeklyAOffer.ticketStake);
-    setWeeklyParlayPool(weeklyAOffer.pool);
-    setWeeklyParlayContribution(weeklyAOffer.ticketPoolContribution);
-    setWeeklyParlayClosesAt(weeklyAOffer.closesAt);
-    setWeeklyParlayAvailableMarkets(weeklyAOffer.markets);
-    setWeeklyParlayFrozen(weeklyAOffer.frozen);
-    setWeeklyParlayJoinedCount(weeklyAOffer.joinedCount);
-    setWeeklyBParlayTicket(weeklyBOffer.ticketStake);
-    setWeeklyBParlayPool(weeklyBOffer.pool);
-    setWeeklyBParlayContribution(weeklyBOffer.ticketPoolContribution);
-    setWeeklyBParlayClosesAt(weeklyBOffer.closesAt);
-    setWeeklyBParlayAvailableMarkets(weeklyBOffer.markets);
-    setWeeklyBParlayFrozen(weeklyBOffer.frozen);
-    setWeeklyBParlayJoinedCount(weeklyBOffer.joinedCount);
   }
 
   async function loadMatchSchedules() {
@@ -800,19 +789,18 @@ export function Dashboard() {
   async function refreshData(isAdmin = sessionUser?.isAdmin ?? false) {
     setLoadingData(true);
     try {
-      const [marketData, betData, wallet, entries, parlays, offer, weeklyAOffer, weeklyBOffer, rankingData, achievements, userRecharges, checkin] = await Promise.all([
+      const [marketData, betData, wallet, entries, parlays, offer, rankingData, achievements, userRecharges, checkin] = await Promise.all([
         apiRequest<Market[]>("/api/markets"),
         apiRequest<BetOrder[]>("/api/bets/me?pageSize=50"),
         apiRequest<{ balance: number; points: number; treasury: HouseTreasury | null }>("/api/wallet"),
         apiRequest<WalletEntry[]>("/api/wallet/ledger?pageSize=50"),
         apiRequest<ParlayOrder[]>("/api/parlays/me"),
         apiRequest<ParlayOffer>("/api/parlays?scope=daily"),
-        apiRequest<ParlayOffer>("/api/parlays?scope=weekly_a"),
-        apiRequest<ParlayOffer>("/api/parlays?scope=weekly_b"),
         apiRequest<RankingEntry[]>("/api/rankings"),
         apiRequest<AchievementData>("/api/achievements"),
         apiRequest<RechargeRequest[]>("/api/recharges"),
         apiRequest<DailyCheckinStatus>("/api/checkin"),
+        loadWeeklyOffers(),
       ]);
       setServerMarkets(marketData);
       setMarketStatus(Object.fromEntries(marketData.map((market) => [market.id, market.state])));
@@ -829,9 +817,10 @@ export function Dashboard() {
         const initialMarkets = initialTodayMarkets.length > 0
           ? initialTodayMarkets
           : marketData.filter((market) => marketDisplayWeek(market) === initialWeek);
+        if (initialWeek !== selectedWeekRef.current) await loadWeeklyOffers(initialWeek);
         setSelectedWeek(initialWeek);
         setMatchScope(initialTodayMarkets.length > 0 ? "TODAY" : "WEEK");
-        setParlayMode(dailyParlayAvailable ? "DAILY" : "WEEKLY_A");
+        setParlayMode(dailyParlayAvailable ? "DAILY" : preferredWeeklyMode(initialWeek, marketData));
         setStatusFilter("ALL");
         setSelectedMarketId(initialMarkets[0]?.id ?? "");
         setOptionId(initialMarkets[0]?.options[0]?.id ?? "");
@@ -854,24 +843,8 @@ export function Dashboard() {
       setParlayMarketIds(offer.markets.map((market) => market.id));
       setParlayFrozen(offer.frozen);
       setParlayJoinedCount(offer.joinedCount);
-      setWeeklyParlayTicket(weeklyAOffer.ticketStake);
-      setWeeklyParlayPool(weeklyAOffer.pool);
-      setWeeklyParlayContribution(weeklyAOffer.ticketPoolContribution);
-      setWeeklyParlayClosesAt(weeklyAOffer.closesAt);
-      setWeeklyParlayAvailableMarkets(weeklyAOffer.markets);
-      setWeeklyParlayFrozen(weeklyAOffer.frozen);
-      setWeeklyParlayJoinedCount(weeklyAOffer.joinedCount);
-      setWeeklyBParlayTicket(weeklyBOffer.ticketStake);
-      setWeeklyBParlayPool(weeklyBOffer.pool);
-      setWeeklyBParlayContribution(weeklyBOffer.ticketPoolContribution);
-      setWeeklyBParlayClosesAt(weeklyBOffer.closesAt);
-      setWeeklyBParlayAvailableMarkets(weeklyBOffer.markets);
-      setWeeklyBParlayFrozen(weeklyBOffer.frozen);
-      setWeeklyBParlayJoinedCount(weeklyBOffer.joinedCount);
       const todayKey = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
       setParlayJoined(parlays.some((order) => order.scope === "DAILY" && order.dayKey === todayKey && order.status === "ACTIVE"));
-      setWeeklyParlayJoined(parlays.some((order) => order.scope === "WEEKLY_A" && order.dayKey === `week-${currentCompetitionWeek()}-A` && order.status === "ACTIVE"));
-      setWeeklyBParlayJoined(parlays.some((order) => order.scope === "WEEKLY_B" && order.dayKey === `week-${currentCompetitionWeek()}-B` && order.status === "ACTIVE"));
       if (isAdmin) {
         const [adminUsers, adminBets, settings, parlayRounds, rechargeData, checkinData, treasuryData] = await Promise.all([
           apiRequest<{ users: Array<{ id: string; name: string; username: string; role: string; isReferee: boolean; team: { id: string; name: string } | null; balance: number }>; teams: AdminTeam[] }>("/api/admin/users"),
@@ -1069,7 +1042,10 @@ export function Dashboard() {
   function changeWeek(week: number) {
     const nextWeek = Math.min(weekOptions.length, Math.max(1, week));
     const nextMarkets = serverMarkets.filter((market) => marketDisplayWeek(market) === nextWeek);
+    selectedWeekRef.current = nextWeek;
     setSelectedWeek(nextWeek);
+    void loadWeeklyOffers(nextWeek).catch(() => setNotice("读取该周过关失败，请重新选择周次。"));
+    setParlayMode(preferredWeeklyMode(nextWeek, serverMarkets, parlayMode));
     setMatchScope("WEEK");
     setStatusFilter("ALL");
     setParlaySelections({});
@@ -1129,21 +1105,21 @@ export function Dashboard() {
       setNotice(sessionUser?.role === "SCOREKEEPER" ? "裁判账号不能参与本周过关。" : "管理员账号仅用于管理与核对，不能参与本周串关。");
       return;
     }
-    if (activeWeeklyJoined) return;
-    if (activeWeeklyMarkets.length !== 6) {
-      setNotice(`本周 ${activeWeeklyTrack} 组 6 场比赛时间尚未全部确认，本周串关暂未开放。`);
+    if (!activeOffer || activeWeeklyJoined) return;
+    if (activeOffer.waitingForPairings) {
+      setNotice(`${groupLabel}对阵尚未设置完整，暂未开放过关。`);
       return;
     }
     if (activeWeeklyClosed) {
-      setNotice("本周串关已于最早一场比赛开赛时截止。");
+      setNotice(`${groupLabel}过关已截止。`);
       return;
     }
-    if (activeWeeklyMarkets.some((market) => !activeWeeklySelections[market.id])) {
-      setNotice(`请先为本周 ${activeWeeklyTrack} 组全部 6 场比赛选择预测结果。`);
+    if (selectedWeeklyCount !== activeWeeklyMarkets.length) {
+      setNotice(`请先为${groupLabel}全部 ${activeWeeklyMarkets.length} 场比赛选择预测结果。`);
       return;
     }
-    if (balance < activeWeeklyTicket) {
-      setNotice(`竞猜币余额不足，参与本周 ${activeWeeklyTrack} 组过关需要 ${activeWeeklyTicket} 竞猜币。`);
+    if (balance < activeOffer.ticketStake) {
+      setNotice(`竞猜币余额不足，参与${groupLabel}过关需要 ${activeOffer.ticketStake} 竞猜币。`);
       return;
     }
     try {
@@ -1151,14 +1127,15 @@ export function Dashboard() {
         method: "POST",
         body: JSON.stringify({
           scope: parlayMode,
-          dayKey: `week-${currentCompetitionWeek()}-${activeWeeklyTrack}`,
+          dayKey: activeOffer.dayKey,
           idempotencyKey: createIdempotencyKey(),
-          selections: activeWeeklyMarkets.map((market) => ({ marketId: market.id, optionId: activeWeeklySelections[market.id] })),
+          selections: activeWeeklyMarkets.map((market) => ({ marketId: market.id, optionId: weeklySelections[market.id] })),
         }),
       });
       await refreshData(false);
-      setNotice(`本周 ${activeWeeklyTrack} 组串关已受理，6 场选择与奖池参数已冻结。`);
+      setNotice(`${groupLabel}过关已受理，${activeWeeklyMarkets.length} 场选择与奖池参数已冻结。`);
     } catch (error) {
+      void loadWeeklyOffers().catch(() => {});
       setNotice(error instanceof Error ? error.message : "本周串关提交失败");
     }
   }
@@ -1258,7 +1235,7 @@ export function Dashboard() {
         body: JSON.stringify({ action: "RESCHEDULE", matchId, scheduledAt: new Date(scheduledAt).toISOString() }),
       });
       await Promise.all([refreshData(true), loadMatchSchedules()]);
-      setNotice("管理员时间已生效并锁定，队长端的待确认时间已失效。");
+      setNotice("比赛时间已更新，封盘时间已同步，已有下注和过关订单保留。");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "管理员修改比赛时间失败");
     }
@@ -1271,7 +1248,7 @@ export function Dashboard() {
         body: JSON.stringify({ action: "RESCHEDULE", matchId, scheduledAt: new Date(scheduledAt).toISOString() }),
       });
       await Promise.all([loadMatchSchedules(), loadMarkets(), loadParlayStatus()]);
-      setNotice("裁判修改的比赛时间已生效，盘口封盘时间已同步更新。");
+      setNotice("裁判修改的比赛时间已生效，封盘时间已同步，已有下注和过关订单保留。");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "裁判修改比赛时间失败");
     }
@@ -1408,7 +1385,7 @@ export function Dashboard() {
       return;
     }
     try {
-      await apiRequest("/api/admin/markets", {
+      const result = await apiRequest<{ refundedBets?: number }>("/api/admin/markets", {
         method: id === "blank" ? "POST" : "PATCH",
         body: JSON.stringify({
           ...(id === "blank" ? {} : { action: "CONFIGURE", marketId: id }),
@@ -1420,7 +1397,8 @@ export function Dashboard() {
         }),
       });
       await refreshData(true);
-      setNotice(`加赛已设置为 ${config.home} 对阵 ${config.away}，开赛时间 ${scheduledAt.toLocaleString("zh-CN", { hour12: false })}；旧订单如有下注已自动退款。`);
+      const refundNotice = result.refundedBets ? `，已原路退回 ${result.refundedBets} 笔下注` : "";
+      setNotice(`加赛已设置为 ${config.home} 对阵 ${config.away}，开赛时间 ${scheduledAt.toLocaleString("zh-CN", { hour12: false })}${refundNotice}。`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "比赛配置失败");
     }
@@ -1821,37 +1799,40 @@ export function Dashboard() {
                   <SearchableSelect
                     ariaLabel="搜索过关模式"
                     onChange={(value) => setParlayMode(value as ParlayMode)}
-                    options={[{ value: "DAILY", label: "今日过关" }, { value: "WEEKLY_A", label: "本周 A 组过关" }, { value: "WEEKLY_B", label: "本周 B 组过关" }]}
+                    options={[{ value: "DAILY", label: "今日过关" }, { value: "WEEKLY_A", label: `${weeklyLabel} A 组过关` }, { value: "WEEKLY_B", label: `${weeklyLabel} B 组过关` }]}
                     value={parlayMode}
                   />
                 </label>
               </div>
-              {parlayMode !== "DAILY" && (
+              {parlayMode !== "DAILY" && !activeOffer && <div className="empty-matches">正在读取{groupLabel}对阵…</div>}
+              {parlayMode !== "DAILY" && activeOffer && (
                 <details className="parlay-card parlay-track-group weekly-parlay-card" open>
                   <summary>
-                    <div><span className="parlay-kicker">本周 {activeWeeklyTrack} 组</span><strong>{activeWeeklyMarkets.length === 6 ? activeWeeklyFrozen ? "场次已锁定" : "本周可参与" : `等待时间确认 ${activeWeeklyMarkets.length}/6`} · 6 场全中瓜分奖池</strong></div>
-                    <div><b>{money.format(activeWeeklyPool)}</b><span>竞猜币奖池 · 已有 {activeWeeklyJoinedCount} 人参与</span><i>⌄</i></div>
+                    <div><span className="parlay-kicker">{groupLabel}</span><strong>{activeOffer.waitingForPairings ? "等待设置对阵" : `${activeWeeklyClosed ? "已截止" : activeOffer.frozen ? "场次已锁定" : "可参与"} · ${activeWeeklyMarkets.length} 场全中瓜分奖池`}</strong></div>
+                    <div><b>{money.format(activeOffer.pool)}</b><span>竞猜币奖池 · 已有 {activeOffer.joinedCount} 人参与</span><i>⌄</i></div>
                   </summary>
                   <div className="parlay-body">
-                    {activeWeeklyClosed && <div className="parlay-closed-warning">已有结束的比赛，当前无法购票过关</div>}
-                    <div className="parlay-rules"><span>无需确认比赛时间即可购票</span><span>门票 {money.format(activeWeeklyTicket)}</span><span>每张门票奖池 +{money.format(activeWeeklyContribution)}</span><span>{activeWeeklyMarkets.some((market) => market.scheduledAt) && activeWeeklyClosesAt ? `截止 ${new Date(activeWeeklyClosesAt).toLocaleString("zh-CN", { hour12: false })}` : "确认时间后自动更新截止时间"}</span><span>首次参与后冻结 6 场</span></div>
-                    {activeWeeklyMarkets.length === 6 ? <div className="parlay-matches">
+                    {activeWeeklyClosed && <div className="parlay-closed-warning">本期过关已截止，无法购票</div>}
+                    {activeOffer.waitingForPairings
+                      ? <div className="empty-matches">{groupLabel}对阵设置完成后自动更新{offerWeek > REGULAR_SEASON_WEEKS ? "，至少 2 场可参与过关" : ""}。</div>
+                      : <div className="parlay-rules"><span>无需确认比赛时间即可购票</span><span>门票 {money.format(activeOffer.ticketStake)}</span><span>每张门票奖池 +{money.format(activeOffer.ticketPoolContribution)}</span><span>{activeWeeklyMarkets.some((market) => market.scheduledAt) ? `截止 ${new Date(activeOffer.closesAt).toLocaleString("zh-CN", { hour12: false })}` : "确认时间后自动更新截止时间"}</span><span>首次参与后冻结 {activeWeeklyMarkets.length} 场</span></div>}
+                    {activeWeeklyMarkets.length > 0 && <div className="parlay-matches">
                       {activeWeeklyMarkets.map((market, index) => <label className="parlay-match" key={market.id}>
                         <span className="parlay-number">{index + 1}</span>
-                        <span className="parlay-versus"><strong>{market.home} vs {market.away}</strong><small>{market.time} · {market.track} 赛道</small></span>
+                        <span className="parlay-versus"><strong>{market.home} vs {market.away}</strong><small>{market.scheduledAt ? new Date(market.scheduledAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "时间待定"} · {market.track} 赛道</small></span>
                         <SearchableSelect
                           ariaLabel={`搜索 ${market.home} 对阵 ${market.away} 的预测结果`}
-                          disabled={isBettingRestrictedSession || activeWeeklyJoined || activeWeeklyClosed}
-                          onChange={(value) => parlayMode === "WEEKLY_B" ? setWeeklyBParlaySelections((current) => ({ ...current, [market.id]: value })) : setWeeklyParlaySelections((current) => ({ ...current, [market.id]: value }))}
+                          disabled={isBettingRestrictedSession || activeOffer.waitingForPairings || activeWeeklyJoined || activeWeeklyClosed}
+                          onChange={(value) => setWeeklySelections((current) => ({ ...current, [market.id]: value }))}
                           options={[{ value: "", label: "选择结果" }, ...market.options.map((option) => ({ value: option.id, label: option.label, disabled: ownTeamOptionIsRestricted(sessionUser.teamId, market, option) }))]}
-                          value={activeWeeklySelections[market.id] ?? ""}
+                          value={market.options.some((option) => option.id === weeklySelections[market.id]) ? weeklySelections[market.id] : ""}
                         />
                       </label>)}
-                    </div> : <div className="empty-matches">本周 {activeWeeklyTrack} 组 6 场比赛须全部由双方队长确认时间后，才会开放该组过关。</div>}
-                    <div className="parlay-submit">
-                      <span>已选择 {Object.keys(activeWeeklySelections).filter((id) => activeWeeklyMarkets.some((market) => market.id === id)).length} / 6 场</span>
-                      <button disabled={isBettingRestrictedSession || activeWeeklyJoined || activeWeeklyClosed || activeWeeklyMarkets.length !== 6} onClick={joinWeeklyParlay}>{isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}不可参与` : activeWeeklyJoined ? `已参与本周 ${activeWeeklyTrack} 组过关` : activeWeeklyClosed ? "已有结束的比赛，无法购票" : activeWeeklyMarkets.length !== 6 ? "等待 6 场固定对阵" : `支付 ${money.format(activeWeeklyTicket)} 竞猜币参与`}</button>
-                    </div>
+                    </div>}
+                    {!activeOffer.waitingForPairings && <div className="parlay-submit">
+                      <span>已选择 {selectedWeeklyCount} / {activeWeeklyMarkets.length} 场</span>
+                      <button disabled={isBettingRestrictedSession || activeWeeklyJoined || activeWeeklyClosed} onClick={joinWeeklyParlay}>{isBettingRestrictedSession ? "管理员不可参与" : activeWeeklyJoined ? `已参与${groupLabel}过关` : activeWeeklyClosed ? "已截止，无法购票" : `支付 ${money.format(activeOffer.ticketStake)} 竞猜币参与`}</button>
+                    </div>}
                   </div>
                 </details>
               )}
@@ -2485,6 +2466,9 @@ function Admin({
   const batchWeekMarkets = batchMarkets.filter((market) => (market.week ?? 4) === operationWeek);
   const editablePlayoffs = allAdminMarkets.filter((market) => isPlayoffMatch(market) && market.state !== "SETTLED");
   const selectedPlayoff = editablePlayoffs.find((market) => market.id === matchId);
+  const playoffTeamsChanged = selectedPlayoff && (
+    selectedPlayoff.track !== track || selectedPlayoff.home !== home || selectedPlayoff.away !== away
+  );
   const settlementMarket = settlementMarkets.find((market) => market.id === settlementMarketId) ?? settlementMarkets[0];
   const liquidityMarket = openMarkets.find((market) => market.id === liquidityMarketId) ?? openMarkets[0];
   const settlementWinnerOnly = settlementMarket?.options.length === 2;
@@ -2532,6 +2516,11 @@ function Admin({
       onNotify("请填写加赛时间。");
       return;
     }
+    if (selectedPlayoff?.matchId && !playoffTeamsChanged && matchWeek === selectedPlayoff.week) {
+      onAdminReschedule(selectedPlayoff.matchId, matchDateTime);
+      return;
+    }
+    if (playoffTeamsChanged && !window.confirm("更换加赛对阵会原路退回该场已有下注。确认更换队伍？")) return;
     onConfigureMatch(matchId, { week: matchWeek, track, home, away, scheduledAt: matchDateTime });
   }
 
@@ -2783,9 +2772,9 @@ function Admin({
           <label>主队<SearchableSelect ariaLabel="搜索主队" value={home} onChange={setHome} options={teamOptions.length === 0 ? [{ value: "", label: "该组暂无队伍" }] : teamOptions.map((team) => ({ value: team.name, label: team.name }))} /></label>
           <label>客队<SearchableSelect ariaLabel="搜索客队" value={away} onChange={setAway} options={teamOptions.length === 0 ? [{ value: "", label: "该组暂无队伍" }] : teamOptions.map((team) => ({ value: team.name, label: team.name }))} /></label>
         </div>
-        <div className="admin-warning">加赛只有 1 场，盘口仅开放主胜和客胜。管理员可随时改时间和队伍；若已有下注，竞猜币原路退回。</div>
+        <div className="admin-warning">加赛只猜胜负。仅修改时间或周次会保留下注、加注、过关票和奖池。更换对阵会原路退回下注；已进入过关的加赛不能换队。</div>
         <div className="playoff-actions">
-          <button className="admin-primary" disabled={matchId !== "blank" && !selectedPlayoff} onClick={submitMatch}>{matchId === "blank" ? "创建加赛" : "保存加赛并执行退款"}</button>
+          <button className="admin-primary" disabled={matchId !== "blank" && !selectedPlayoff} onClick={submitMatch}>{matchId === "blank" ? "创建加赛" : playoffTeamsChanged ? "更换对阵并退款" : "保存加赛时间（保留下注）"}</button>
           {selectedPlayoff && <DeleteMatchButton onDelete={async () => {
             if (await onDeleteMatch(selectedPlayoff)) selectMatch("blank");
           }} />}
@@ -3134,7 +3123,7 @@ function Admin({
         <button className="admin-primary" onClick={submitParlaySettings}>保存全部过关参数</button>
       </section>
       <section className="admin-card admin-wide">
-        <div className="admin-card-head"><div><small>独立周玩法</small><h3>本周 A 组过关参数</h3></div><span>A 组 6 场全部确认后开放</span></div>
+        <div className="admin-card-head"><div><small>独立周玩法</small><h3>本周 A 组过关参数</h3></div><span>常规赛 6 场，淘汰赛按 A 组实际对阵</span></div>
         <div className="form-grid parlay-settings-form">
           <label>门票价格<input type="number" min="1" step="1" value={weeklyParlayForm.ticket} onChange={(event) => setWeeklyParlayForm((current) => ({ ...current, ticket: Number(event.target.value) }))} /></label>
           <label>基础奖池<input type="number" min="0" step="1" value={weeklyParlayForm.basePool} onChange={(event) => setWeeklyParlayForm((current) => ({ ...current, basePool: Number(event.target.value) }))} /></label>
@@ -3144,7 +3133,7 @@ function Admin({
         <button className="admin-primary" onClick={() => submitWeeklyParlaySettings("A")}>保存本周 A 组参数</button>
       </section>
       <section className="admin-card admin-wide">
-        <div className="admin-card-head"><div><small>独立周玩法</small><h3>本周 B 组过关参数</h3></div><span>B 组 6 场全部确认后开放</span></div>
+        <div className="admin-card-head"><div><small>独立周玩法</small><h3>本周 B 组过关参数</h3></div><span>常规赛 6 场，淘汰赛按 B 组实际对阵</span></div>
         <div className="form-grid parlay-settings-form">
           <label>门票价格<input type="number" min="1" step="1" value={weeklyBParlayForm.ticket} onChange={(event) => setWeeklyBParlayForm((current) => ({ ...current, ticket: Number(event.target.value) }))} /></label>
           <label>基础奖池<input type="number" min="0" step="1" value={weeklyBParlayForm.basePool} onChange={(event) => setWeeklyBParlayForm((current) => ({ ...current, basePool: Number(event.target.value) }))} /></label>

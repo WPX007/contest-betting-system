@@ -2,6 +2,7 @@ import { MatchScheduleStatus, MarketStatus, MatchStatus, Track } from "@/generat
 import { isPlayoffMatch, marketOptionLabels, marketTitleForMatch, PLAYOFF_BEST_OF } from "@/lib/match-format";
 import { prisma } from "@/lib/prisma";
 import { reverseMarketLiquidity, seedMarketOpeningLiquidity } from "@/lib/services/house-wallet";
+import { reschedulePlayoff } from "@/lib/services/market-timing";
 import { refundActiveMarketBets } from "@/lib/services/settlement-service";
 
 type PlayoffInput = {
@@ -127,10 +128,16 @@ export async function configurePlayoffMatch(adminId: string, marketId: string, i
       },
     });
     if (!isPlayoffMatch(market.match)) throw new Error("仅加赛可由管理员随时修改比赛和队伍信息");
-    if (market.status === MarketStatus.SETTLED || market.status === MarketStatus.VOIDED) {
+    if (market.status === MarketStatus.SETTLED || market.status === MarketStatus.VOIDED
+      || market.match.status === MatchStatus.FINISHED || market.match.status === MatchStatus.CANCELLED) {
       throw new Error("已结算或已作废的加赛不能再修改");
     }
-    if (market._count.parlayLegs > 0) throw new Error("该加赛已进入过关，不能修改比赛或队伍信息");
+    if (market.match.track === input.track && market.match.homeTeamId === home.id && market.match.awayTeamId === away.id) {
+      const newWeek = input.week === market.match.weekNumber ? undefined : input.week;
+      await reschedulePlayoff(tx, market, input.scheduledAt, adminId, "MATCH_TIME_ADMIN_SET", newWeek);
+      return { refundedBets: 0 };
+    }
+    if (market._count.parlayLegs > 0) throw new Error("该加赛已进入过关，只能修改时间，不能更换队伍");
 
     const refundedBets = await refundActiveMarketBets(tx, market.id, "管理员重新设置加赛，原订单退款");
     await reverseMarketLiquidity(tx, market.id, "重新设置加赛，退回盘口注入");
@@ -167,12 +174,16 @@ export async function configurePlayoffMatch(adminId: string, marketId: string, i
     });
     const nextLabels = marketOptionLabels(home.name, away.name, true);
     if (market.options.length === 2) {
+      // Keep an unchanged team's option ID even when the home and away sides swap.
+      const [first, second] = market.options;
+      const [homeOption, awayOption] = second.label === nextLabels[0].label || first.label === nextLabels[1].label
+        ? [second, first] : [first, second];
       await tx.marketOption.update({
-        where: { id: market.options[0].id },
+        where: { id: homeOption.id },
         data: { label: nextLabels[0].label, isWinner: false, manualOddsBps: null, oddsReason: null },
       });
       await tx.marketOption.update({
-        where: { id: market.options[1].id },
+        where: { id: awayOption.id },
         data: { label: nextLabels[1].label, isWinner: false, manualOddsBps: null, oddsReason: null },
       });
     } else if (market._count.bets === 0) {
