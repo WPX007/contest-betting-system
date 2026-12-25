@@ -61,6 +61,7 @@ export type MatchMinAggregateOutputType = {
   confirmedAt: Date | null
   pairingConfiguredAt: Date | null
   pairingConfiguredByUserId: string | null
+  isPlayoff: boolean | null
   status: $Enums.MatchStatus | null
   homeScore: number | null
   awayScore: number | null
@@ -87,6 +88,7 @@ export type MatchMaxAggregateOutputType = {
   confirmedAt: Date | null
   pairingConfiguredAt: Date | null
   pairingConfiguredByUserId: string | null
+  isPlayoff: boolean | null
   status: $Enums.MatchStatus | null
   homeScore: number | null
   awayScore: number | null
@@ -113,6 +115,7 @@ export type MatchCountAggregateOutputType = {
   confirmedAt: number
   pairingConfiguredAt: number
   pairingConfiguredByUserId: number
+  isPlayoff: number
   status: number
   homeScore: number
   awayScore: number
@@ -157,6 +160,7 @@ export type MatchMinAggregateInputType = {
   confirmedAt?: true
   pairingConfiguredAt?: true
   pairingConfiguredByUserId?: true
+  isPlayoff?: true
   status?: true
   homeScore?: true
   awayScore?: true
@@ -183,6 +187,7 @@ export type MatchMaxAggregateInputType = {
   confirmedAt?: true
   pairingConfiguredAt?: true
   pairingConfiguredByUserId?: true
+  isPlayoff?: true
   status?: true
   homeScore?: true
   awayScore?: true
@@ -209,6 +214,7 @@ export type MatchCountAggregateInputType = {
   confirmedAt?: true
   pairingConfiguredAt?: true
   pairingConfiguredByUserId?: true
+  isPlayoff?: true
   status?: true
   homeScore?: true
   awayScore?: true
@@ -322,6 +328,7 @@ export type MatchGroupByOutputType = {
   confirmedAt: Date | null
   pairingConfiguredAt: Date | null
   pairingConfiguredByUserId: string | null
+  isPlayoff: boolean
   status: $Enums.MatchStatus
   homeScore: number | null
   awayScore: number | null
@@ -371,6 +378,7 @@ export type MatchWhereInput = {
   confirmedAt?: Prisma.DateTimeNullableFilter<"Match"> | Date | string | null
   pairingConfiguredAt?: Prisma.DateTimeNullableFilter<"Match"> | Date | string | null
   pairingConfiguredByUserId?: Prisma.StringNullableFilter<"Match"> | string | null
+  isPlayoff?: Prisma.BoolFilter<"Match"> | boolean
   status?: Prisma.EnumMatchStatusFilter<"Match"> | $Enums.MatchStatus
   homeScore?: Prisma.IntNullableFilter<"Match"> | number | null
   awayScore?: Prisma.IntNullableFilter<"Match"> | number | null
@@ -401,6 +409,7 @@ export type MatchOrderByWithRelationInput = {
   confirmedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   pairingConfiguredAt?: Prisma.SortOrderInput | Prisma.SortOrder
   pairingConfiguredByUserId?: Prisma.SortOrderInput | Prisma.SortOrder
+  isPlayoff?: Prisma.SortOrder
   status?: Prisma.SortOrder
   homeScore?: Prisma.SortOrderInput | Prisma.SortOrder
   awayScore?: Prisma.SortOrderInput | Prisma.SortOrder
@@ -435,6 +444,7 @@ export type MatchWhereUniqueInput = Prisma.AtLeast<{
   confirmedAt?: Prisma.DateTimeNullableFilter<"Match"> | Date | string | null
   pairingConfiguredAt?: Prisma.DateTimeNullableFilter<"Match"> | Date | string | null
   pairingConfiguredByUserId?: Prisma.StringNullableFilter<"Match"> | string | null
+  isPlayoff?: Prisma.BoolFilter<"Match"> | boolean
   status?: Prisma.EnumMatchStatusFilter<"Match"> | $Enums.MatchStatus
   homeScore?: Prisma.IntNullableFilter<"Match"> | number | null
   awayScore?: Prisma.IntNullableFilter<"Match"> | number | null
@@ -465,6 +475,7 @@ export type MatchOrderByWithAggregationInput = {
   confirmedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   pairingConfiguredAt?: Prisma.SortOrderInput | Prisma.SortOrder
   pairingConfiguredByUserId?: Prisma.SortOrderInput | Prisma.SortOrder
+  isPlayoff?: Prisma.SortOrder
   status?: Prisma.SortOrder
   homeScore?: Prisma.SortOrderInput | Prisma.SortOrder
   awayScore?: Prisma.SortOrderInput | Prisma.SortOrder
@@ -499,6 +510,7 @@ export type MatchScalarWhereWithAggregatesInput = {
   confirmedAt?: Prisma.DateTimeNullableWithAggregatesFilter<"Match"> | Date | string | null
   pairingConfiguredAt?: Prisma.DateTimeNullableWithAggregatesFilter<"Match"> | Date | string | null
   pairingConfiguredByUserId?: Prisma.StringNullableWithAggregatesFilter<"Match"> | string | null
+  isPlayoff?: Prisma.BoolWithAggregatesFilter<"Match"> | boolean
   status?: Prisma.EnumMatchStatusWithAggregatesFilter<"Match"> | $Enums.MatchStatus
   homeScore?: Prisma.IntNullableWithAggregatesFilter<"Match"> | number | null
   awayScore?: Prisma.IntNullableWithAggregatesFilter<"Match"> | number | null
@@ -522,6 +534,7 @@ export type MatchCreateInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -552,6 +565,7 @@ export type MatchUncheckedCreateInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -576,6 +590,7 @@ export type MatchUpdateInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -606,6 +621,7 @@ export type MatchUncheckedUpdateInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -633,6 +649,7 @@ export type MatchCreateManyInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -656,6 +673,7 @@ export type MatchUpdateManyMutationInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -682,6 +700,7 @@ export type MatchUncheckedUpdateManyInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -725,6 +744,7 @@ export type MatchCountOrderByAggregateInput = {
   confirmedAt?: Prisma.SortOrder
   pairingConfiguredAt?: Prisma.SortOrder
   pairingConfiguredByUserId?: Prisma.SortOrder
+  isPlayoff?: Prisma.SortOrder
   status?: Prisma.SortOrder
   homeScore?: Prisma.SortOrder
   awayScore?: Prisma.SortOrder
@@ -759,6 +779,7 @@ export type MatchMaxOrderByAggregateInput = {
   confirmedAt?: Prisma.SortOrder
   pairingConfiguredAt?: Prisma.SortOrder
   pairingConfiguredByUserId?: Prisma.SortOrder
+  isPlayoff?: Prisma.SortOrder
   status?: Prisma.SortOrder
   homeScore?: Prisma.SortOrder
   awayScore?: Prisma.SortOrder
@@ -785,6 +806,7 @@ export type MatchMinOrderByAggregateInput = {
   confirmedAt?: Prisma.SortOrder
   pairingConfiguredAt?: Prisma.SortOrder
   pairingConfiguredByUserId?: Prisma.SortOrder
+  isPlayoff?: Prisma.SortOrder
   status?: Prisma.SortOrder
   homeScore?: Prisma.SortOrder
   awayScore?: Prisma.SortOrder
@@ -981,6 +1003,7 @@ export type MatchCreateWithoutHomeTeamInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1009,6 +1032,7 @@ export type MatchUncheckedCreateWithoutHomeTeamInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1042,6 +1066,7 @@ export type MatchCreateWithoutAwayTeamInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1070,6 +1095,7 @@ export type MatchUncheckedCreateWithoutAwayTeamInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1125,6 +1151,7 @@ export type MatchScalarWhereInput = {
   confirmedAt?: Prisma.DateTimeNullableFilter<"Match"> | Date | string | null
   pairingConfiguredAt?: Prisma.DateTimeNullableFilter<"Match"> | Date | string | null
   pairingConfiguredByUserId?: Prisma.StringNullableFilter<"Match"> | string | null
+  isPlayoff?: Prisma.BoolFilter<"Match"> | boolean
   status?: Prisma.EnumMatchStatusFilter<"Match"> | $Enums.MatchStatus
   homeScore?: Prisma.IntNullableFilter<"Match"> | number | null
   awayScore?: Prisma.IntNullableFilter<"Match"> | number | null
@@ -1164,6 +1191,7 @@ export type MatchCreateWithoutSeasonInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1192,6 +1220,7 @@ export type MatchUncheckedCreateWithoutSeasonInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1241,6 +1270,7 @@ export type MatchCreateWithoutMarketsInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1270,6 +1300,7 @@ export type MatchUncheckedCreateWithoutMarketsInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1309,6 +1340,7 @@ export type MatchUpdateWithoutMarketsInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1338,6 +1370,7 @@ export type MatchUncheckedUpdateWithoutMarketsInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1363,6 +1396,7 @@ export type MatchCreateManyHomeTeamInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1388,6 +1422,7 @@ export type MatchCreateManyAwayTeamInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1411,6 +1446,7 @@ export type MatchUpdateWithoutHomeTeamInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1439,6 +1475,7 @@ export type MatchUncheckedUpdateWithoutHomeTeamInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1465,6 +1502,7 @@ export type MatchUncheckedUpdateManyWithoutHomeTeamInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1488,6 +1526,7 @@ export type MatchUpdateWithoutAwayTeamInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1516,6 +1555,7 @@ export type MatchUncheckedUpdateWithoutAwayTeamInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1542,6 +1582,7 @@ export type MatchUncheckedUpdateManyWithoutAwayTeamInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1567,6 +1608,7 @@ export type MatchCreateManySeasonInput = {
   confirmedAt?: Date | string | null
   pairingConfiguredAt?: Date | string | null
   pairingConfiguredByUserId?: string | null
+  isPlayoff?: boolean
   status?: $Enums.MatchStatus
   homeScore?: number | null
   awayScore?: number | null
@@ -1590,6 +1632,7 @@ export type MatchUpdateWithoutSeasonInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1618,6 +1661,7 @@ export type MatchUncheckedUpdateWithoutSeasonInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1644,6 +1688,7 @@ export type MatchUncheckedUpdateManyWithoutSeasonInput = {
   confirmedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   pairingConfiguredByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  isPlayoff?: Prisma.BoolFieldUpdateOperationsInput | boolean
   status?: Prisma.EnumMatchStatusFieldUpdateOperationsInput | $Enums.MatchStatus
   homeScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   awayScore?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
@@ -1701,6 +1746,7 @@ export type MatchSelect<ExtArgs extends runtime.Types.Extensions.InternalArgs = 
   confirmedAt?: boolean
   pairingConfiguredAt?: boolean
   pairingConfiguredByUserId?: boolean
+  isPlayoff?: boolean
   status?: boolean
   homeScore?: boolean
   awayScore?: boolean
@@ -1732,6 +1778,7 @@ export type MatchSelectCreateManyAndReturn<ExtArgs extends runtime.Types.Extensi
   confirmedAt?: boolean
   pairingConfiguredAt?: boolean
   pairingConfiguredByUserId?: boolean
+  isPlayoff?: boolean
   status?: boolean
   homeScore?: boolean
   awayScore?: boolean
@@ -1761,6 +1808,7 @@ export type MatchSelectUpdateManyAndReturn<ExtArgs extends runtime.Types.Extensi
   confirmedAt?: boolean
   pairingConfiguredAt?: boolean
   pairingConfiguredByUserId?: boolean
+  isPlayoff?: boolean
   status?: boolean
   homeScore?: boolean
   awayScore?: boolean
@@ -1790,6 +1838,7 @@ export type MatchSelectScalar = {
   confirmedAt?: boolean
   pairingConfiguredAt?: boolean
   pairingConfiguredByUserId?: boolean
+  isPlayoff?: boolean
   status?: boolean
   homeScore?: boolean
   awayScore?: boolean
@@ -1797,7 +1846,7 @@ export type MatchSelectScalar = {
   updatedAt?: boolean
 }
 
-export type MatchOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "seasonId" | "homeTeamId" | "awayTeamId" | "track" | "bestOf" | "weekNumber" | "scheduledAt" | "scheduleStatus" | "slotIndex" | "proposedScheduledAt" | "proposedByUserId" | "proposedByTeamId" | "proposedAt" | "confirmedByUserId" | "confirmedAt" | "pairingConfiguredAt" | "pairingConfiguredByUserId" | "status" | "homeScore" | "awayScore" | "createdAt" | "updatedAt", ExtArgs["result"]["match"]>
+export type MatchOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "seasonId" | "homeTeamId" | "awayTeamId" | "track" | "bestOf" | "weekNumber" | "scheduledAt" | "scheduleStatus" | "slotIndex" | "proposedScheduledAt" | "proposedByUserId" | "proposedByTeamId" | "proposedAt" | "confirmedByUserId" | "confirmedAt" | "pairingConfiguredAt" | "pairingConfiguredByUserId" | "isPlayoff" | "status" | "homeScore" | "awayScore" | "createdAt" | "updatedAt", ExtArgs["result"]["match"]>
 export type MatchInclude<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   season?: boolean | Prisma.SeasonDefaultArgs<ExtArgs>
   homeTeam?: boolean | Prisma.TeamDefaultArgs<ExtArgs>
@@ -1843,6 +1892,7 @@ export type $MatchPayload<ExtArgs extends runtime.Types.Extensions.InternalArgs 
     confirmedAt: Date | null
     pairingConfiguredAt: Date | null
     pairingConfiguredByUserId: string | null
+    isPlayoff: boolean
     status: $Enums.MatchStatus
     homeScore: number | null
     awayScore: number | null
@@ -2293,6 +2343,7 @@ export interface MatchFieldRefs {
   readonly confirmedAt: Prisma.FieldRef<"Match", 'DateTime'>
   readonly pairingConfiguredAt: Prisma.FieldRef<"Match", 'DateTime'>
   readonly pairingConfiguredByUserId: Prisma.FieldRef<"Match", 'String'>
+  readonly isPlayoff: Prisma.FieldRef<"Match", 'Boolean'>
   readonly status: Prisma.FieldRef<"Match", 'MatchStatus'>
   readonly homeScore: Prisma.FieldRef<"Match", 'Int'>
   readonly awayScore: Prisma.FieldRef<"Match", 'Int'>

@@ -89,8 +89,8 @@ export async function listMatchSchedules(actor: ScheduleActor) {
   const canViewAllSchedules = isAdmin || actor.isReferee || actor.role === UserRole.SCOREKEEPER;
   const records = await prisma.match.findMany({
     where: canViewAllSchedules
-      ? { weekNumber: { lte: 11 } }
-      : { weekNumber: { lte: 11 }, pairingConfiguredAt: { not: null }, OR: [{ homeTeamId: actor.teamId ?? "" }, { awayTeamId: actor.teamId ?? "" }] },
+      ? { weekNumber: { lte: 11 }, isPlayoff: false }
+      : { weekNumber: { lte: 11 }, isPlayoff: false, pairingConfiguredAt: { not: null }, OR: [{ homeTeamId: actor.teamId ?? "" }, { awayTeamId: actor.teamId ?? "" }] },
     include: {
       season: true,
       homeTeam: true,
@@ -126,6 +126,7 @@ export async function adminConfigureMatchPairing(adminId: string, matchId: strin
         weekNumber: match.weekNumber,
         track: match.track,
         pairingConfiguredAt: { not: null },
+        isPlayoff: false,
         OR: [
           { homeTeamId: { in: [homeTeamId, awayTeamId] } },
           { awayTeamId: { in: [homeTeamId, awayTeamId] } },

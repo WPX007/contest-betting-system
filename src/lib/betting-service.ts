@@ -43,13 +43,16 @@ export function assertSameMarketOption(existingOptionIds: string[], nextOptionId
 
 export function assertOwnTeamBetOption(
   teamId: string | null,
-  match: { homeTeamId: string; awayTeamId: string },
+  match: { homeTeamId: string; awayTeamId: string; bestOf?: number | null; isPlayoff?: boolean | null },
   optionKey: "home" | "draw" | "away",
 ) {
   if (!teamId) return;
   const requiredOption = teamId === match.homeTeamId ? "home" : teamId === match.awayTeamId ? "away" : null;
   if (requiredOption && optionKey !== requiredOption) {
-    throw new Error("自己上场的比赛只能竞猜本队 2:0 获胜（客队显示为 0:2）");
+    const playoff = Boolean(match.isPlayoff) || match.bestOf === 1;
+    throw new Error(playoff
+      ? "自己上场的加赛只能竞猜本队获胜"
+      : "自己上场的比赛只能竞猜本队 2:0 获胜（客队显示为 0:2）");
   }
 }
 

@@ -101,6 +101,9 @@ export async function settleMarket(input: {
     if (market.status !== MarketStatus.CLOSED && market.status !== MarketStatus.PENDING_REVIEW) {
       throw new Error(market.status === MarketStatus.SETTLED ? "该比赛已经结算" : "比赛必须先封盘，才能执行结算");
     }
+    if ((market.match.bestOf === 1 || market.match.isPlayoff) && input.homeScore === input.awayScore) {
+      throw new Error("加赛只有一场，不能出现平局，请录入胜负比分");
+    }
     const expectedResult = input.homeScore === input.awayScore
       ? "DRAW"
       : input.homeScore > input.awayScore

@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { weekOptions, type Market } from "@/lib/demo-data";
+import { isPlayoffMatch, matchFormatLabel } from "@/lib/match-format";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { ticketPoolContribution, type ParlayBasePools } from "@/lib/parlay-pool";
 import { RECHARGE_PLANS, rechargeCreditedAmount } from "@/lib/recharge-plans";
@@ -19,7 +20,7 @@ type ParlayMode = "DAILY" | "WEEKLY_A" | "WEEKLY_B";
 const parlayScopeLabel = (scope: "DAILY" | "WEEKLY" | "WEEKLY_A" | "WEEKLY_B") => scope === "WEEKLY_A" ? "本周 A 组过关" : scope === "WEEKLY_B" ? "本周 B 组过关" : scope === "WEEKLY" ? "本周过关" : "今日过关";
 const parlayPeriodLabel = (scope: "DAILY" | "WEEKLY" | "WEEKLY_A" | "WEEKLY_B", dayKey: string) => scope === "DAILY" ? dayKey : `第 ${dayKey.match(/\d+/)?.[0] ?? ""} 周`;
 type RankingSortKey = "team" | "allianceTeams" | "value" | "points" | "hits" | "predictions" | "rate";
-type MatchOverride = { week: number; track: "A" | "B"; home: string; away: string; time: string };
+type MatchOverride = { week: number; track: "A" | "B"; home: string; away: string; scheduledAt: string };
 type RatioConfig = { returnPercent: number; recoveryPercent: number; prizePercent: number };
 type DailyCheckinStatus = { dayKey: string; eligible: boolean; claimed: boolean; reward: number };
 type WeeklyParlayConfig = { ticket: number; basePool: number; bonusMultiplier: number };
@@ -266,6 +267,20 @@ function currentCompetitionWeek() {
 
 function marketDisplayWeek(market: Market) {
   return market.scheduledAt ? competitionWeekForDate(market.scheduledAt) : market.week ?? 4;
+}
+
+function toDateTimeLocalValue(value?: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+function defaultPlayoffDateTime() {
+  const date = new Date(Date.now() + 2 * 60 * 60_000);
+  date.setMinutes(0, 0, 0);
+  return toDateTimeLocalValue(date.toISOString());
 }
 
 function ownTeamRequiredOption(
@@ -1354,9 +1369,11 @@ export function Dashboard() {
       setNotice("所选队伍已不存在，请刷新后重新选择最新队伍。");
       return;
     }
-    const dayIndex = Math.max(0, weekDays.findIndex((day) => config.time.startsWith(day)));
-    const clock = config.time.match(/(\d{1,2}):(\d{2})/);
-    const scheduledAt = new Date(2026, 9, 12 + (config.week - 1) * 7 + dayIndex, Number(clock?.[1] ?? 20), Number(clock?.[2] ?? 0));
+    const scheduledAt = new Date(config.scheduledAt);
+    if (Number.isNaN(scheduledAt.getTime())) {
+      setNotice("请填写有效的加赛时间。");
+      return;
+    }
     try {
       await apiRequest("/api/admin/markets", {
         method: id === "blank" ? "POST" : "PATCH",
@@ -1370,7 +1387,7 @@ export function Dashboard() {
         }),
       });
       await refreshData(true);
-      setNotice(`第 ${config.week} 周 ${config.time} 已配置为 ${config.home} 对阵 ${config.away}；旧订单如有下注已自动退款。`);
+      setNotice(`加赛已设置为 ${config.home} 对阵 ${config.away}，开赛时间 ${scheduledAt.toLocaleString("zh-CN", { hour12: false })}；旧订单如有下注已自动退款。`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "比赛配置失败");
     }
@@ -1588,7 +1605,7 @@ export function Dashboard() {
       >
         <div className="market-meta">
           <span className={`track track-${market.track.toLowerCase()}`}>{market.track} 赛道</span>
-          <span>{market.bestOf === 2 ? "BO2" : "BO3"}</span>
+          <span>{matchFormatLabel(market)}</span>
           <b className={`market-state key-market-state state-${state.toLowerCase().replace("_", "-")}`}>{stateLabels[state]}</b>
         </div>
         <div className="market-center-time"><span className="time-icon" aria-hidden="true">⏰</span><strong className={hasExactStartTime ? "" : "warning-value"}>{hasExactStartTime ? market.time : "待定"}</strong></div>
@@ -1602,7 +1619,7 @@ export function Dashboard() {
           <div className="key-pool"><strong>竞猜奖池 {market.pool > 0 ? money.format(market.pool) : "待开放"}</strong></div>
           <div className={`key-own-bet ${ownBetAmount > 0 ? "has-bet" : "no-bet"}`}><strong>我的押注 {money.format(ownBetAmount)}</strong></div>
         </div>
-        <div className="odds-row">
+        <div className={`odds-row${market.options.length === 2 ? " two-options" : ""}`}>
           {market.options.map((option) => (
             <span
               aria-label={`选择${option.label}`}
@@ -1883,26 +1900,26 @@ export function Dashboard() {
               })}
             </section>
             {scopeMarkets.length > 0 ? <aside className="bet-panel">
-              <div className="bet-head"><div><p className="eyebrow">{selectedMarket.track} 赛道 · {selectedMarket.bestOf === 2 ? "BO2" : "BO3"}</p><h2>{selectedMarket.home} vs {selectedMarket.away}</h2></div><span className={`open-dot state-${selectedState.toLowerCase().replace("_", "-")}`}>{stateLabels[selectedState]}</span></div>
+              <div className="bet-head"><div><p className="eyebrow">{selectedMarket.track} 赛道 · {matchFormatLabel(selectedMarket)}</p><h2>{selectedMarket.home} vs {selectedMarket.away}</h2></div><span className={`open-dot state-${selectedState.toLowerCase().replace("_", "-")}`}>{stateLabels[selectedState]}</span></div>
               <p className="subtle">{selectedMarket.title} · {selectedMarket.closesIn}</p>
               <div className="options">
                 {selectedMarket.options.map((option) => {
                   const multiplier = option.oddsBps ? option.oddsBps / 10000 : ratios.returnPercent / 100 + (ratios.prizePercent / 100 * (selectedMarket.pool + stake)) / (option.amount + stake);
                   const restrictedByOwnMatch = ownTeamOptionIsRestricted(sessionUser.teamId, selectedMarket, option);
                   const lockedOut = Boolean((lockedOptionId && option.id !== lockedOptionId) || restrictedByOwnMatch);
-                  return <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || lockedOut} key={option.id} className={`${option.id === selectedOption.id ? "option active" : "option"}${lockedOut ? " option-locked" : ""}`} onClick={() => setOptionId(option.id)} title={restrictedByOwnMatch ? "自己上场只能竞猜本队 2:0 获胜" : undefined}>
+                  return <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || lockedOut} key={option.id} className={`${option.id === selectedOption.id ? "option active" : "option"}${lockedOut ? " option-locked" : ""}`} onClick={() => setOptionId(option.id)} title={restrictedByOwnMatch ? (isPlayoffMatch(selectedMarket) ? "自己上场的加赛只能竞猜本队获胜" : "自己上场只能竞猜本队 2:0 获胜") : undefined}>
                     <span>{option.label}</span><strong>约 {multiplier.toFixed(2)}×</strong><small>当前 {money.format(option.amount)}</small>
                   </button>;
                 })}
               </div>
               {lockedOptionId && <div className="selection-lock">已锁定结果：<strong>{selectedOption.label}</strong><span>本场已下注 {money.format(existingMarketStake)}，只能继续加注该结果</span></div>}
-              {ownTeamRequiredOptionKey && <div className="selection-lock own-team-bet-rule">本队参赛限制：<strong>仅可竞猜本队 2:0 获胜</strong><span>客队获胜选项在比分中显示为 0:2；同盟队伍不受影响</span></div>}
+              {ownTeamRequiredOptionKey && <div className="selection-lock own-team-bet-rule">本队参赛限制：<strong>{isPlayoffMatch(selectedMarket) ? "仅可竞猜本队获胜" : "仅可竞猜本队 2:0 获胜"}</strong><span>{isPlayoffMatch(selectedMarket) ? "加赛只有一场，只能猜胜或负；同盟队伍不受影响" : "客队获胜选项在比分中显示为 0:2；同盟队伍不受影响"}</span></div>}
               <label className="stake-label">下注额 <span>可用 {money.format(balance)}</span></label>
               <div className="stake-input"><input disabled={isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} value={stake} type="number" min="50" max={validation.cap} onChange={(event) => setStake(Math.max(0, Number(event.target.value)))} /><span>竞猜币</span></div>
               <div className="quick-stakes">{[50, 100, validation.cap].map((value, index) => <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch || value < 50} key={`${value}-${index}`} onClick={() => setStake(value)}>{index === 2 ? "最大" : value}</button>)}</div>
               <div className="estimate"><span>预估到账</span><strong>{money.format(potential.payout)} <small>竞猜币</small></strong><p>包含本金返还 {potential.returnedStake} + 奖池奖励 {potential.prize}</p></div>
-              <button disabled={submittingBet || isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} className="primary" onClick={placeBet}>{submittingBet ? "订单提交中…" : isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号不可下注` : selectedOptionRestrictedByOwnMatch ? "本队参赛仅可选择本队 2:0" : selectedState === "OPEN" ? `${lockedOptionId ? "确认加注" : "确认下注"} ${stake > 0 ? `${money.format(stake)} 竞猜币` : ""}` : stateLabels[selectedState]}</button>
-              <p className="fine-print">{isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号仅用于赛事操作和信息核对。` : "自己上场只能竞猜本队 2:0 获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。"}</p>
+              <button disabled={submittingBet || isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} className="primary" onClick={placeBet}>{submittingBet ? "订单提交中…" : isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号不可下注` : selectedOptionRestrictedByOwnMatch ? (isPlayoffMatch(selectedMarket) ? "本队参赛仅可选择本队获胜" : "本队参赛仅可选择本队 2:0") : selectedState === "OPEN" ? `${lockedOptionId ? "确认加注" : "确认下注"} ${stake > 0 ? `${money.format(stake)} 竞猜币` : ""}` : stateLabels[selectedState]}</button>
+              <p className="fine-print">{isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号仅用于赛事操作和信息核对。` : isPlayoffMatch(selectedMarket) ? "加赛只有一场，只能猜胜或负。自己上场只能竞猜本队获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。" : "自己上场只能竞猜本队 2:0 获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。"}</p>
             </aside> : <aside className="bet-panel empty-bet-panel"><span>暂无比赛</span><h2>第 {selectedWeek} 周尚未配置赛程</h2><p>管理员创建并设置本周比赛后，竞猜盘口将在这里展示。</p>{sessionUser.isAdmin && <button onClick={() => setActiveTab("后台管理设置")}>前往后台管理设置</button>}</aside>}
           </div>
         )}
@@ -2141,6 +2158,10 @@ function RefereeSettlementPanel({ markets, statuses, onSettle }: {
   function submit() {
     if (!market) return;
     if (![homeScore, awayScore].every((score) => Number.isInteger(score) && score >= 0)) return;
+    if (isPlayoffMatch(market) && homeScore === awayScore) {
+      window.alert("加赛只有一场，不能出现平局，请录入胜负比分。");
+      return;
+    }
     if (!window.confirm(`确认结算 ${market.home} vs ${market.away}？\n最终比分：${homeScore}:${awayScore}\n系统将立即派奖并锁定赛果。`)) return;
     onSettle(market.id, homeScore, awayScore);
   }
@@ -2327,9 +2348,8 @@ function Admin({
     return saved && adminTabs.includes(saved) ? saved : "MATCH";
   });
   const [matchId, setMatchId] = useState("blank");
-  const [matchWeek, setMatchWeek] = useState(12);
-  const [matchDay, setMatchDay] = useState(1);
-  const [matchStartTime, setMatchStartTime] = useState("20:00");
+  const [matchWeek, setMatchWeek] = useState(currentCompetitionWeek);
+  const [matchDateTime, setMatchDateTime] = useState(defaultPlayoffDateTime);
   const [track, setTrack] = useState<"A" | "B">(initialTrack);
   const [home, setHome] = useState(initialTrackTeams[0]?.name ?? "");
   const [away, setAway] = useState(initialTrackTeams[1]?.name ?? "");
@@ -2399,7 +2419,9 @@ function Admin({
   const operationMarkets = operableMarkets.filter((market) => (market.week ?? 4) === operationWeek);
   const settlementMarket = settlementMarkets.find((market) => market.id === settlementMarketId) ?? settlementMarkets[0];
   const liquidityMarket = openMarkets.find((market) => market.id === liquidityMarketId) ?? openMarkets[0];
+  const settlementIsPlayoff = Boolean(settlementMarket && isPlayoffMatch(settlementMarket));
   const settlementResultLabel = settlementHomeScore === settlementAwayScore ? "平局" : settlementHomeScore > settlementAwayScore ? "主胜" : "客胜";
+  const oddsHasDraw = Boolean(closedMarkets.find((market) => market.id === oddsMarketId)?.options.some((option) => option.key === "draw"));
   const perTicketPoolIncrease = ticketPoolContribution(ticket, Math.round(bonusMultiplier * 10_000));
 
   function changeAdminTab(tab: AdminTab) {
@@ -2410,12 +2432,13 @@ function Admin({
   function selectMatch(id: string) {
     setMatchId(id);
     const market = allAdminMarkets.find((item) => item.id === id);
-    if (!market) return;
-    setMatchWeek(market.week ?? 4);
-    const parsedDay = market.time.startsWith("今天") ? 2 : weekDays.findIndex((day) => market.time.startsWith(day)) + 1;
-    const parsedTime = market.time.match(/(\d{1,2}:\d{2})/)?.[1];
-    setMatchDay(parsedDay > 0 ? parsedDay : 1);
-    setMatchStartTime(parsedTime ?? "20:00");
+    if (!market) {
+      setMatchWeek(currentCompetitionWeek());
+      setMatchDateTime(defaultPlayoffDateTime());
+      return;
+    }
+    setMatchWeek(market.week ?? currentCompetitionWeek());
+    setMatchDateTime(toDateTimeLocalValue(market.scheduledAt) || defaultPlayoffDateTime());
     setTrack(market.track);
     setHome(market.home);
     setAway(market.away);
@@ -2437,7 +2460,11 @@ function Admin({
       onNotify("主队和客队不能选择同一支战队。");
       return;
     }
-    onConfigureMatch(matchId, { week: matchWeek, track, home, away, time: `${weekDays[matchDay - 1]} ${matchStartTime}` });
+    if (!matchDateTime) {
+      onNotify("请填写加赛时间。");
+      return;
+    }
+    onConfigureMatch(matchId, { week: matchWeek, track, home, away, scheduledAt: matchDateTime });
   }
 
   function submitAsset() {
@@ -2599,11 +2626,12 @@ function Admin({
   }
 
   function submitOdds() {
-    if (!oddsReason.trim() || [homeOdds, drawOdds, awayOdds].some((value) => value < 1)) {
+    const oddsValues = oddsHasDraw ? [homeOdds, drawOdds, awayOdds] : [homeOdds, awayOdds];
+    if (!oddsReason.trim() || oddsValues.some((value) => value < 1)) {
       onNotify("赔率必须不小于 1.00，并填写调整原因。");
       return;
     }
-    onSaveOdds(oddsMarketId, { home: homeOdds, draw: drawOdds, away: awayOdds }, oddsReason);
+    onSaveOdds(oddsMarketId, oddsHasDraw ? { home: homeOdds, draw: drawOdds, away: awayOdds } : { home: homeOdds, away: awayOdds }, oddsReason);
   }
 
   async function submitLiquidity() {
@@ -2617,10 +2645,10 @@ function Admin({
     }
     const injections = liquidityMarket.options.map((option) => ({
       optionId: option.id,
-      amount: liquidityAmounts[option.key ?? "away"],
+      amount: liquidityAmounts[option.key ?? "away"] ?? 0,
     }));
     const total = injections.reduce((sum, item) => sum + item.amount, 0);
-    if (injections.length !== 3 || total <= 0) {
+    if (injections.length < 2 || total <= 0) {
       onNotify("请至少为一个结果填写大于 0 的注入金额。");
       return;
     }
@@ -2642,6 +2670,10 @@ function Admin({
     }
     if (![settlementHomeScore, settlementAwayScore].every((score) => Number.isInteger(score) && score >= 0)) {
       onNotify("比赛比分必须为不小于 0 的整数。");
+      return;
+    }
+    if (settlementIsPlayoff && settlementHomeScore === settlementAwayScore) {
+      onNotify("加赛只有一场，不能出现平局，请录入胜负比分。");
       return;
     }
     onSettle(settlementMarket.id, settlementHomeScore, settlementAwayScore);
@@ -2670,18 +2702,17 @@ function Admin({
     {adminTab === "MATCH" && <div className="admin-grid">
       <SchedulePanel schedules={matchSchedules} onPropose={() => undefined} onConfirm={() => undefined} admin teams={teams} onConfigurePairing={onConfigurePairing} onAdminReschedule={onAdminReschedule} onAdminClearSchedule={onAdminClearSchedule} />
       <section className="admin-card">
-        <div className="admin-card-head"><div><small>第 12–15 周</small><h3>管理员配置后续对战</h3></div><span>前 11 周请在上方逐场设置对阵</span></div>
+        <div className="admin-card-head"><div><small>加赛 · BO1</small><h3>管理员随时设置加赛</h3></div><span>可任意时间设置比赛和队伍，用户只猜胜或负</span></div>
         <div className="form-grid">
-          <label className="wide">选择场次<SearchableSelect ariaLabel="搜索比赛场次" value={matchId} onChange={selectMatch} options={[{ value: "blank", label: "空白场次（新建）" }, ...allAdminMarkets.filter((market) => (market.week ?? 4) > 11).map((market) => ({ value: market.id, label: `第 ${market.week ?? 4} 周 · ${market.home} vs ${market.away}` }))]} /></label>
-          <label>比赛周次<SearchableSelect ariaLabel="搜索比赛周次" value={String(matchWeek)} onChange={(value) => setMatchWeek(Number(value))} options={weekOptions.filter((option) => option.week > 11).map((option) => ({ value: String(option.week), label: `第 ${option.week} 周 · ${option.range}` }))} /></label>
-          <label>比赛日<SearchableSelect ariaLabel="搜索比赛日" value={String(matchDay)} onChange={(value) => setMatchDay(Number(value))} options={weekDays.map((day, index) => ({ value: String(index + 1), label: day }))} /></label>
-          <label>开赛时间<input type="time" value={matchStartTime} onChange={(event) => setMatchStartTime(event.target.value)} /></label>
+          <label className="wide">选择场次<SearchableSelect ariaLabel="搜索加赛场次" value={matchId} onChange={selectMatch} options={[{ value: "blank", label: "空白场次（新建加赛）" }, ...allAdminMarkets.filter((market) => isPlayoffMatch(market)).map((market) => ({ value: market.id, label: `第 ${market.week ?? 4} 周加赛 · ${market.home} vs ${market.away}` }))]} /></label>
+          <label>比赛周次<SearchableSelect ariaLabel="搜索比赛周次" value={String(matchWeek)} onChange={(value) => setMatchWeek(Number(value))} options={weekOptions.map((option) => ({ value: String(option.week), label: `第 ${option.week} 周 · ${option.range}` }))} /></label>
+          <label>开赛时间<input type="datetime-local" value={matchDateTime} onChange={(event) => setMatchDateTime(event.target.value)} /></label>
           <label>赛道<SearchableSelect ariaLabel="搜索赛道" value={track} onChange={(value) => changeTrack(value as "A" | "B")} options={[{ value: "A", label: "A 赛道" }, { value: "B", label: "B 赛道" }]} /></label>
           <label>主队<SearchableSelect ariaLabel="搜索主队" value={home} onChange={setHome} options={teamOptions.length === 0 ? [{ value: "", label: "该组暂无队伍" }] : teamOptions.map((team) => ({ value: team.name, label: team.name }))} /></label>
           <label>客队<SearchableSelect ariaLabel="搜索客队" value={away} onChange={setAway} options={teamOptions.length === 0 ? [{ value: "", label: "该组暂无队伍" }] : teamOptions.map((team) => ({ value: team.name, label: team.name }))} /></label>
         </div>
-        <div className="admin-warning">已有盘口被重新配置时，旧盘口立即作废，所有已押注竞猜币原路退回并生成冲正流水。</div>
-        <button className="admin-primary" onClick={submitMatch}>{matchId === "blank" ? "创建比赛" : "保存修改并执行退款"}</button>
+        <div className="admin-warning">加赛只有 1 场，盘口仅开放主胜和客胜。管理员可随时改时间和队伍；若已有下注，竞猜币原路退回。</div>
+        <button className="admin-primary" onClick={submitMatch}>{matchId === "blank" ? "创建加赛" : "保存加赛并执行退款"}</button>
       </section>
 
       <section className="admin-card">
@@ -2702,17 +2733,17 @@ function Admin({
       <section className="admin-card admin-wide liquidity-card">
         <div className="admin-card-head"><div><small>未封盘盘口</small><h3>按结果注入竞猜币</h3></div><span>注入后立即更新奖池与动态赔率</span></div>
         <label className="liquidity-market-select">选择比赛<SearchableSelect ariaLabel="搜索注入比赛" value={liquidityMarket?.id ?? ""} onChange={setLiquidityMarketId} options={openMarkets.map((market) => ({ value: market.id, label: `第 ${market.week ?? 4} 周 · ${market.time} · ${market.home} vs ${market.away}` }))} /></label>
-        {liquidityMarket ? <div className="liquidity-option-grid">
-          {(["home", "draw", "away"] as const).map((result) => {
-            const option = liquidityMarket.options.find((item) => item.key === result);
-            return <label key={result}>
-              <span>{option?.label ?? (result === "home" ? "主胜" : result === "draw" ? "平局" : "客胜")}</span>
-              <small>当前结果池 {money.format(option?.amount ?? 0)} · 已注入 {money.format(option?.injectedAmount ?? 0)}</small>
-              <input type="number" min="0" step="1" value={liquidityAmounts[result]} onChange={(event) => setLiquidityAmounts((current) => ({ ...current, [result]: Number(event.target.value) }))} />
+        {liquidityMarket ? <div className={`liquidity-option-grid${liquidityMarket.options.length === 2 ? " two-options" : ""}`}>
+          {liquidityMarket.options.map((option) => {
+            const result = option.key ?? "away";
+            return <label key={option.id}>
+              <span>{option.label}</span>
+              <small>当前结果池 {money.format(option.amount)} · 已注入 {money.format(option.injectedAmount ?? 0)}</small>
+              <input type="number" min="0" step="1" value={liquidityAmounts[result] ?? 0} onChange={(event) => setLiquidityAmounts((current) => ({ ...current, [result]: Number(event.target.value) }))} />
             </label>;
           })}
         </div> : <div className="bet-detail-empty">当前没有未封盘比赛，创建或解封盘口后可进行注入。</div>}
-        <div className="admin-warning">每次填写的是追加注入量，可分别向主胜、平局、客胜注入不同金额。注入会计入对应结果池和总奖池，并作为后台支出写入净额明细。</div>
+        <div className="admin-warning">每次填写的是追加注入量，可分别向各结果注入不同金额。加赛只有胜负两项。注入会计入对应结果池和总奖池，并作为后台支出写入净额明细。</div>
         <button className="admin-primary" disabled={!liquidityMarket || liquidityBusy} onClick={submitLiquidity}>{liquidityBusy ? "正在注入…" : `确认注入 ${money.format(Object.values(liquidityAmounts).reduce((sum, amount) => sum + amount, 0))} 竞猜币`}</button>
       </section>
 
@@ -2729,7 +2760,7 @@ function Admin({
           <em>{settlementResultLabel}</em>
           <span><b>{settlementAwayScore}</b><strong>{settlementMarket.away}</strong></span>
         </div> : <div className="bet-detail-empty">当前没有可结算比赛，请先将比赛封盘。</div>}
-        <div className="admin-warning">系统会根据比分自动判定主胜、平局或客胜。确认后将锁定赛果，自动计算中奖订单、返还和奖励，同时更新闯关命中状态并生成钱包流水；比赛胜负不会发放点券。</div>
+        <div className="admin-warning">{settlementIsPlayoff ? "加赛只有一场，系统按比分判定主胜或客胜，不能录入平局。" : "系统会根据比分自动判定主胜、平局或客胜。"}确认后将锁定赛果，自动计算中奖订单、返还和奖励，同时更新闯关命中状态并生成钱包流水；比赛胜负不会发放点券。</div>
         <button className="admin-primary settlement-submit" disabled={!settlementMarket} onClick={submitSettlement}>确认比分并执行结算</button>
       </section>
 
@@ -2738,7 +2769,7 @@ function Admin({
         <div className="form-grid odds-form">
           <label>已封盘比赛<SearchableSelect ariaLabel="搜索已封盘比赛" value={oddsMarketId} onChange={setOddsMarketId} options={closedMarkets.map((market) => ({ value: market.id, label: `第 ${market.week ?? 4} 周 · ${market.time} · ${market.home} vs ${market.away}` }))} /></label>
           <label>主胜赔率<input type="number" min="1" step="0.01" value={homeOdds} onChange={(event) => setHomeOdds(Number(event.target.value))} /></label>
-          <label>平局赔率<input type="number" min="1" step="0.01" value={drawOdds} onChange={(event) => setDrawOdds(Number(event.target.value))} /></label>
+          {oddsHasDraw && <label>平局赔率<input type="number" min="1" step="0.01" value={drawOdds} onChange={(event) => setDrawOdds(Number(event.target.value))} /></label>}
           <label>客胜赔率<input type="number" min="1" step="0.01" value={awayOdds} onChange={(event) => setAwayOdds(Number(event.target.value))} /></label>
           <label className="wide">调整原因<input value={oddsReason} onChange={(event) => setOddsReason(event.target.value)} /></label>
         </div>

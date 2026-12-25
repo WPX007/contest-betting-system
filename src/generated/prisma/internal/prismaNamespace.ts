@@ -1946,6 +1946,7 @@ export const MatchScalarFieldEnum = {
   confirmedAt: 'confirmedAt',
   pairingConfiguredAt: 'pairingConfiguredAt',
   pairingConfiguredByUserId: 'pairingConfiguredByUserId',
+  isPlayoff: 'isPlayoff',
   status: 'status',
   homeScore: 'homeScore',
   awayScore: 'awayScore',

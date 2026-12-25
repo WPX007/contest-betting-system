@@ -122,7 +122,9 @@ export async function seedMarketOpeningLiquidity(db: Prisma.TransactionClient, m
   ]);
   const stake = config.marketOpeningStake;
   if (stake <= 0) return 0;
-  if (market.options.length !== 3) throw new Error("盘口必须包含主胜、平局、客胜三个结果");
+  if (market.options.length !== 2 && market.options.length !== 3) {
+    throw new Error("盘口必须包含胜负两个结果，或主胜、平局、客胜三个结果");
+  }
   if (market.options.some((option) => option.injectedAmount > 0)) return 0;
   const reference = `market-opening-seed:${marketId}:${market.opensAt.getTime()}`;
   const existing = await db.ledgerEntry.findFirst({ where: { reference } });

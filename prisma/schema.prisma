@@ -195,6 +195,7 @@ model Match {
   confirmedAt          DateTime?
   pairingConfiguredAt  DateTime?
   pairingConfiguredByUserId String?
+  isPlayoff            Boolean     @default(false)
   status               MatchStatus @default(SCHEDULED)
   homeScore   Int?
   awayScore   Int?

@@ -1,6 +1,8 @@
 import { BetStatus, MarketStatus, ParlayRoundStatus } from "@/generated/prisma/enums";
 import { Prisma } from "@/generated/prisma/client";
+import { isPlayoffMatch } from "@/lib/match-format";
 import { prisma } from "@/lib/prisma";
+import { ensurePlayoffMarketOptions } from "@/lib/services/playoff-service";
 import { calculatePoolOddsBps } from "@/lib/settlement";
 
 export async function closeDueMarkets(now = new Date()) {
@@ -66,6 +68,7 @@ export function marketView(market: MarketWithDetails) {
     week: market.match.weekNumber,
     title: market.title,
     bestOf: market.match.bestOf,
+    isPlayoff: isPlayoffMatch(market.match),
     track: market.match.track,
     home: market.match.homeTeam.name,
     away: market.match.awayTeam.name,
@@ -104,6 +107,7 @@ export function marketView(market: MarketWithDetails) {
 
 export async function listMarkets(week?: number) {
   await closeDueMarkets();
+  await ensurePlayoffMarketOptions();
   const records = await prisma.market.findMany({
     where: {
       ...(week ? { match: { weekNumber: week } } : {}),
@@ -120,6 +124,7 @@ export async function listMarkets(week?: number) {
 
 export async function getMarket(id: string) {
   await closeDueMarkets();
+  await ensurePlayoffMarketOptions();
   const record = await getMarketRecord(id);
   return record ? marketView(record) : null;
 }

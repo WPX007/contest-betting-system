@@ -71,4 +71,11 @@ describe("dynamic pool settlement", () => {
     expect(() => assertOwnTeamBetOption("allied-team", match, "draw")).not.toThrow();
     expect(() => assertOwnTeamBetOption(null, match, "away")).not.toThrow();
   });
+
+  it("only allows players in a playoff to bet on their own team winning", () => {
+    const match = { homeTeamId: "home-team", awayTeamId: "away-team", bestOf: 1, isPlayoff: true };
+    expect(() => assertOwnTeamBetOption("home-team", match, "home")).not.toThrow();
+    expect(() => assertOwnTeamBetOption("home-team", match, "away")).toThrow("只能竞猜本队获胜");
+    expect(() => assertOwnTeamBetOption("away-team", match, "away")).not.toThrow();
+  });
 });

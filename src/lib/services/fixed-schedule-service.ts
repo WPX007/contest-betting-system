@@ -33,7 +33,7 @@ export async function ensureFixedRegularSeasonSchedule(db: ScheduleDb = prisma) 
   for (let week = 1; week <= REGULAR_SEASON_WEEKS; week += 1) {
     for (const track of [Track.A, Track.B]) {
       const existing = await db.match.findMany({
-        where: { seasonId: season.id, weekNumber: week, track },
+        where: { seasonId: season.id, weekNumber: week, track, isPlayoff: false },
         select: { id: true, slotIndex: true },
         orderBy: { createdAt: "asc" },
       });
@@ -63,7 +63,7 @@ export async function ensureFixedRegularSeasonSchedule(db: ScheduleDb = prisma) 
     }
   }
   const fixedMatches = await db.match.findMany({
-    where: { seasonId: season.id, weekNumber: { lte: REGULAR_SEASON_WEEKS } },
+    where: { seasonId: season.id, weekNumber: { lte: REGULAR_SEASON_WEEKS }, isPlayoff: false },
     include: { homeTeam: true, awayTeam: true, markets: { select: { id: true }, take: 1 } },
   });
   let draftMarketsCreated = 0;
