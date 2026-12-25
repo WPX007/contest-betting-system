@@ -47,6 +47,7 @@ function scheduleView(match: Awaited<ReturnType<typeof getScheduleMatch>>, actor
             : null;
   return {
     id: match.id,
+    matchUpdatedAt: match.updatedAt.toISOString(),
     week: match.weekNumber,
     track: match.track,
     slotIndex: match.slotIndex,
@@ -74,7 +75,7 @@ function scheduleView(match: Awaited<ReturnType<typeof getScheduleMatch>>, actor
 
 function getScheduleMatch(matchId: string) {
   return prisma.match.findUnique({
-    where: { id: matchId },
+    where: { id: matchId, status: { not: "CANCELLED" } },
     include: {
       season: true,
       homeTeam: true,
@@ -88,9 +89,13 @@ export async function listMatchSchedules(actor: ScheduleActor) {
   const isAdmin = actor.role === UserRole.OPS_ADMIN || actor.role === UserRole.SUPER_ADMIN;
   const canViewAllSchedules = isAdmin || actor.isReferee || actor.role === UserRole.SCOREKEEPER;
   const records = await prisma.match.findMany({
-    where: canViewAllSchedules
-      ? { weekNumber: { lte: 11 }, isPlayoff: false }
-      : { weekNumber: { lte: 11 }, isPlayoff: false, pairingConfiguredAt: { not: null }, OR: [{ homeTeamId: actor.teamId ?? "" }, { awayTeamId: actor.teamId ?? "" }] },
+    where: {
+      weekNumber: { lte: 11 }, isPlayoff: false, status: { not: "CANCELLED" },
+      ...(!canViewAllSchedules && {
+        pairingConfiguredAt: { not: null },
+        OR: [{ homeTeamId: actor.teamId ?? "" }, { awayTeamId: actor.teamId ?? "" }],
+      }),
+    },
     include: {
       season: true,
       homeTeam: true,
@@ -106,7 +111,7 @@ export async function adminConfigureMatchPairing(adminId: string, matchId: strin
   if (homeTeamId === awayTeamId) throw new Error("对阵双方不能是同一支队伍");
   return prisma.$transaction(async (tx) => {
     const match = await tx.match.findUniqueOrThrow({
-      where: { id: matchId },
+      where: { id: matchId, status: { not: "CANCELLED" } },
       include: {
         season: true,
         markets: { include: { _count: { select: { bets: true, parlayLegs: true } } }, take: 1 },
@@ -127,6 +132,7 @@ export async function adminConfigureMatchPairing(adminId: string, matchId: strin
         track: match.track,
         pairingConfiguredAt: { not: null },
         isPlayoff: false,
+        status: { not: "CANCELLED" },
         OR: [
           { homeTeamId: { in: [homeTeamId, awayTeamId] } },
           { awayTeamId: { in: [homeTeamId, awayTeamId] } },
@@ -188,7 +194,7 @@ export async function proposeMatchTime(actor: ScheduleActor, matchId: string, sc
   assertFutureWeekTime(match, scheduledAt);
   await prisma.$transaction([
     prisma.match.update({
-      where: { id: match.id },
+      where: { id: match.id, status: { not: "CANCELLED" } },
       data: {
         scheduleStatus: MatchScheduleStatus.PROPOSED,
         proposedScheduledAt: scheduledAt,
@@ -208,7 +214,7 @@ export async function proposeMatchTime(actor: ScheduleActor, matchId: string, sc
 export async function confirmMatchTime(actor: ScheduleActor, matchId: string) {
   return prisma.$transaction(async (tx) => {
     const match = await tx.match.findUniqueOrThrow({
-      where: { id: matchId },
+      where: { id: matchId, status: { not: "CANCELLED" } },
       include: { season: true, homeTeam: true, awayTeam: true, markets: true },
     });
     if (actor.role !== UserRole.CAPTAIN || !actor.teamId || ![match.homeTeamId, match.awayTeamId].includes(actor.teamId)) {
@@ -263,7 +269,7 @@ export async function confirmMatchTime(actor: ScheduleActor, matchId: string) {
 async function rescheduleMatch(actorId: string, matchId: string, scheduledAt: Date, auditAction: string) {
   return prisma.$transaction(async (tx) => {
     const match = await tx.match.findUniqueOrThrow({
-      where: { id: matchId },
+      where: { id: matchId, status: { not: "CANCELLED" } },
       include: { season: true, homeTeam: true, awayTeam: true, markets: true },
     });
     if (match.markets[0]?.status === MarketStatus.SETTLED || match.markets[0]?.status === MarketStatus.VOIDED) throw new Error("已结算或已作废比赛不能修改时间");
@@ -327,7 +333,7 @@ export async function scorekeeperRescheduleMatch(scorekeeperId: string, matchId:
 export async function adminClearMatchTime(adminId: string, matchId: string) {
   return prisma.$transaction(async (tx) => {
     const match = await tx.match.findUniqueOrThrow({
-      where: { id: matchId },
+      where: { id: matchId, status: { not: "CANCELLED" } },
       include: {
         season: true,
         markets: { include: { _count: { select: { bets: true, parlayLegs: true } } }, take: 1 },

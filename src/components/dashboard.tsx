@@ -26,6 +26,7 @@ type DailyCheckinStatus = { dayKey: string; eligible: boolean; claimed: boolean;
 type WeeklyParlayConfig = { ticket: number; basePool: number; bonusMultiplier: number };
 type MatchSchedule = {
   id: string; week: number; track: "A" | "B"; slotIndex: number | null;
+  matchUpdatedAt: string;
   home: string; away: string; homeTeamId: string; awayTeamId: string;
   scheduleStatus: "UNSET" | "PROPOSED" | "CONFIRMED";
   proposedScheduledAt: string | null; scheduledAt: string | null;
@@ -39,6 +40,7 @@ type SessionUser = { id: string; username: string; displayName: string; team: st
 type BetRecord = {
   id: string;
   marketId: string;
+  matchup: string;
   week: number;
   userId: string;
   userName: string;
@@ -897,6 +899,7 @@ export function Dashboard() {
         setBetRecords(betData.map((order) => ({
           id: order.id,
           marketId: order.marketId,
+          matchup: order.matchup,
           week: order.week,
           userId: sessionUser.id,
           userName: sessionUser.displayName,
@@ -1281,6 +1284,30 @@ export function Dashboard() {
       setNotice(`比赛时间已撤销，已退款 ${result.refundedBets} 笔单场下注，并撤销 ${money.format(result.reversedLiquidity)} 竞猜币后台注入；过关订单保持有效并等待后续赛果。`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "撤销比赛时间失败");
+    }
+  }
+
+  async function deleteMatch(match: MatchSchedule | Market) {
+    const regular = "slotIndex" in match;
+    const matchId = regular ? match.id : match.matchId;
+    if (!matchId || !match.matchUpdatedAt) {
+      setNotice("对局信息不完整，请刷新后重试。");
+      return false;
+    }
+    const time = match.scheduledAt ? new Date(match.scheduledAt).toLocaleString("zh-CN", { hour12: false }) : "时间待定";
+    const label = `第 ${match.week} 周 · ${match.track} 赛道 · ${regular ? `第 ${match.slotIndex} 场` : "加赛"} · ${time}\n${match.home} vs ${match.away}`;
+    if (!window.confirm(`确认删除以下对局？\n${label}\n\n单场下注和加注将全额原路退回，后台注入将撤销。包含此对局的未结算过关将整期作废，门票全额退回。${regular ? "固定场次将恢复为空位。" : ""}\n删除后不可恢复。`)) return false;
+    try {
+      const result = await apiRequest<{ refundedBets: number; refundedParlays: number; refundedAmount: number }>("/api/admin/markets", {
+        method: "PATCH",
+        body: JSON.stringify({ action: "DELETE_MATCH", matchId, updatedAt: match.matchUpdatedAt }),
+      });
+      await refreshData(true);
+      setNotice(`已删除 ${match.home} vs ${match.away}。已退回 ${result.refundedBets} 笔单场订单、${result.refundedParlays} 张过关门票，共 ${money.format(result.refundedAmount)} 竞猜币。`);
+      return true;
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "删除对局失败");
+      return false;
     }
   }
 
@@ -1959,6 +1986,7 @@ export function Dashboard() {
           onConfigurePairing={adminConfigurePairing}
           onAdminReschedule={adminReschedule}
           onAdminClearSchedule={adminClearSchedule}
+          onDeleteMatch={deleteMatch}
           onRefundUserMarketBets={adminRefundUserMarketBets}
           onAdjustCoins={adjustCoins}
           onSaveParlay={saveParlaySettings}
@@ -2092,7 +2120,15 @@ function RechargeShop({
   </section>;
 }
 
-function SchedulePanel({ schedules, onPropose, onConfirm, admin = false, official = false, readOnly = false, teams = [], onConfigurePairing, onAdminReschedule, onAdminClearSchedule }: {
+function DeleteMatchButton({ onDelete }: { onDelete: () => Promise<void | boolean> }) {
+  const [busy, setBusy] = useState(false);
+  return <button className="delete-match" disabled={busy} onClick={async () => {
+    setBusy(true);
+    try { await onDelete(); } finally { setBusy(false); }
+  }}>{busy ? "退款处理中…" : "删除对局并退款"}</button>;
+}
+
+function SchedulePanel({ schedules, onPropose, onConfirm, admin = false, official = false, readOnly = false, teams = [], onConfigurePairing, onAdminReschedule, onAdminClearSchedule, onDeleteMatch }: {
   schedules: MatchSchedule[];
   onPropose: (matchId: string, scheduledAt: string) => void;
   onConfirm: (matchId: string) => void;
@@ -2103,6 +2139,7 @@ function SchedulePanel({ schedules, onPropose, onConfirm, admin = false, officia
   onConfigurePairing?: (matchId: string, homeTeamId: string, awayTeamId: string) => void;
   onAdminReschedule?: (matchId: string, scheduledAt: string) => void;
   onAdminClearSchedule?: (matchId: string) => void;
+  onDeleteMatch?: AdminProps["onDeleteMatch"];
 }) {
   const [times, setTimes] = useState<Record<string, string>>({});
   const [pairings, setPairings] = useState<Record<string, { homeTeamId: string; awayTeamId: string }>>({});
@@ -2135,6 +2172,7 @@ function SchedulePanel({ schedules, onPropose, onConfirm, admin = false, officia
           {admin && schedule.canAdminReschedule && <button onClick={() => onAdminReschedule?.(schedule.id, inputValue(schedule))}>{schedule.scheduleStatus === "CONFIRMED" ? "管理员修改时间" : "管理员设置时间"}</button>}
           {official && schedule.canAdminReschedule && <button className="admin-primary" onClick={() => onAdminReschedule?.(schedule.id, inputValue(schedule))}>{schedule.scheduleStatus === "CONFIRMED" ? "裁判修改时间" : "裁判设置时间"}</button>}
           {admin && schedule.canAdminClearTime && <button className="danger-outline" onClick={() => onAdminClearSchedule?.(schedule.id)}>撤销比赛时间</button>}
+          {admin && schedule.canAdminReschedule && onDeleteMatch && <DeleteMatchButton onDelete={() => onDeleteMatch(schedule)} />}
           {schedule.scheduleStatus === "CONFIRMED" && !schedule.canAdminReschedule && <b>时间已锁定</b>}
         </div>
       </article>)}
@@ -2278,6 +2316,7 @@ type AdminProps = {
   onConfigurePairing: (matchId: string, homeTeamId: string, awayTeamId: string) => void;
   onAdminReschedule: (matchId: string, scheduledAt: string) => void;
   onAdminClearSchedule: (matchId: string) => void;
+  onDeleteMatch: (match: MatchSchedule | Market) => Promise<boolean>;
   onRefundUserMarketBets: (userId: string, marketId: string) => void;
   onAdjustCoins: (targetType: AssetTargetType, target: string, action: "GRANT" | "DEDUCT", amount: number, reason: string) => void;
   onSaveParlay: (ticket: number, basePools: ParlayBasePools, bonusMultiplier: number) => void;
@@ -2323,6 +2362,7 @@ function Admin({
   onConfigurePairing,
   onAdminReschedule,
   onAdminClearSchedule,
+  onDeleteMatch,
   onRefundUserMarketBets,
   onAdjustCoins,
   onSaveParlay,
@@ -2417,6 +2457,10 @@ function Admin({
   const filteredCheckins = checkinUserId === "ALL" ? checkinData.records : checkinData.records.filter((record) => record.user.id === checkinUserId);
   const operableMarkets = allAdminMarkets.filter((market) => (statuses[market.id] ?? market.state) !== "DRAFT");
   const operationMarkets = operableMarkets.filter((market) => (market.week ?? 4) === operationWeek);
+  const batchMarkets = operableMarkets.filter((market) => (statuses[market.id] ?? market.state) !== "SETTLED");
+  const batchWeekMarkets = batchMarkets.filter((market) => (market.week ?? 4) === operationWeek);
+  const editablePlayoffs = allAdminMarkets.filter((market) => isPlayoffMatch(market) && market.state !== "SETTLED");
+  const selectedPlayoff = editablePlayoffs.find((market) => market.id === matchId);
   const settlementMarket = settlementMarkets.find((market) => market.id === settlementMarketId) ?? settlementMarkets[0];
   const liquidityMarket = openMarkets.find((market) => market.id === liquidityMarketId) ?? openMarkets[0];
   const settlementIsPlayoff = Boolean(settlementMarket && isPlayoffMatch(settlementMarket));
@@ -2700,11 +2744,11 @@ function Admin({
     </div>
 
     {adminTab === "MATCH" && <div className="admin-grid">
-      <SchedulePanel schedules={matchSchedules} onPropose={() => undefined} onConfirm={() => undefined} admin teams={teams} onConfigurePairing={onConfigurePairing} onAdminReschedule={onAdminReschedule} onAdminClearSchedule={onAdminClearSchedule} />
+      <SchedulePanel schedules={matchSchedules} onPropose={() => undefined} onConfirm={() => undefined} admin teams={teams} onConfigurePairing={onConfigurePairing} onAdminReschedule={onAdminReschedule} onAdminClearSchedule={onAdminClearSchedule} onDeleteMatch={onDeleteMatch} />
       <section className="admin-card">
         <div className="admin-card-head"><div><small>加赛 · BO1</small><h3>管理员随时设置加赛</h3></div><span>可任意时间设置比赛和队伍，用户只猜胜或负</span></div>
         <div className="form-grid">
-          <label className="wide">选择场次<SearchableSelect ariaLabel="搜索加赛场次" value={matchId} onChange={selectMatch} options={[{ value: "blank", label: "空白场次（新建加赛）" }, ...allAdminMarkets.filter((market) => isPlayoffMatch(market)).map((market) => ({ value: market.id, label: `第 ${market.week ?? 4} 周加赛 · ${market.home} vs ${market.away}` }))]} /></label>
+          <label className="wide">选择场次<SearchableSelect ariaLabel="搜索加赛场次" value={matchId} onChange={selectMatch} options={[{ value: "blank", label: "空白场次（新建加赛）" }, ...editablePlayoffs.map((market) => ({ value: market.id, label: `第 ${market.week} 周加赛 · ${market.time} · ${market.home} vs ${market.away}` }))]} /></label>
           <label>比赛周次<SearchableSelect ariaLabel="搜索比赛周次" value={String(matchWeek)} onChange={(value) => setMatchWeek(Number(value))} options={weekOptions.map((option) => ({ value: String(option.week), label: `第 ${option.week} 周 · ${option.range}` }))} /></label>
           <label>开赛时间<input type="datetime-local" value={matchDateTime} onChange={(event) => setMatchDateTime(event.target.value)} /></label>
           <label>赛道<SearchableSelect ariaLabel="搜索赛道" value={track} onChange={(value) => changeTrack(value as "A" | "B")} options={[{ value: "A", label: "A 赛道" }, { value: "B", label: "B 赛道" }]} /></label>
@@ -2712,7 +2756,12 @@ function Admin({
           <label>客队<SearchableSelect ariaLabel="搜索客队" value={away} onChange={setAway} options={teamOptions.length === 0 ? [{ value: "", label: "该组暂无队伍" }] : teamOptions.map((team) => ({ value: team.name, label: team.name }))} /></label>
         </div>
         <div className="admin-warning">加赛只有 1 场，盘口仅开放主胜和客胜。管理员可随时改时间和队伍；若已有下注，竞猜币原路退回。</div>
-        <button className="admin-primary" onClick={submitMatch}>{matchId === "blank" ? "创建加赛" : "保存加赛并执行退款"}</button>
+        <div className="playoff-actions">
+          <button className="admin-primary" disabled={matchId !== "blank" && !selectedPlayoff} onClick={submitMatch}>{matchId === "blank" ? "创建加赛" : "保存加赛并执行退款"}</button>
+          {selectedPlayoff && <DeleteMatchButton onDelete={async () => {
+            if (await onDeleteMatch(selectedPlayoff)) selectMatch("blank");
+          }} />}
+        </div>
       </section>
 
       <section className="admin-card">
@@ -2720,8 +2769,8 @@ function Admin({
         <div className="admin-batch-controls">
           <SearchableSelect ariaLabel="搜索操作周次" value={String(operationWeek)} onChange={(value) => setOperationWeek(Number(value))} options={weekOptions.map((option) => ({ value: String(option.week), label: `第 ${option.week} 周 · ${option.range}` }))} />
           <SearchableSelect ariaLabel="搜索盘口状态" value={batchStatus} onChange={setBatchStatus} options={[{ value: "OPEN", label: "开盘中" }, { value: "CLOSED", label: "已封盘" }, { value: "PENDING_REVIEW", label: "待复核" }]} />
-          <button disabled={operationMarkets.length === 0} onClick={() => onBatchUpdate(operationMarkets.map((market) => market.id), batchStatus, `第 ${operationWeek} 周`)}>应用到第 {operationWeek} 周</button>
-          <button disabled={operableMarkets.length === 0} onClick={() => onBatchUpdate(operableMarkets.map((market) => market.id), batchStatus, "全部赛程")}>应用到全部已确认时间的比赛</button>
+          <button disabled={batchWeekMarkets.length === 0} onClick={() => onBatchUpdate(batchWeekMarkets.map((market) => market.id), batchStatus, `第 ${operationWeek} 周`)}>应用到第 {operationWeek} 周</button>
+          <button disabled={batchMarkets.length === 0} onClick={() => onBatchUpdate(batchMarkets.map((market) => market.id), batchStatus, "全部赛程")}>应用到全部已确认时间的比赛</button>
         </div>
         <div className="admin-market-list">{operationMarkets.map((market, index) => {
           const status = statuses[market.id] ?? market.state;
@@ -2796,11 +2845,10 @@ function Admin({
           <div className="user-bet-ledger">
             <div className="user-bet-ledger-row header"><span>比赛 / 下单时间</span><span>预测选项</span><span>下注金额</span><span>状态 / 到账</span><span>操作</span></div>
             {detailUserBets.map((record) => {
-              const market = allAdminMarkets.find((item) => item.id === record.marketId);
               const statusLabel = record.status === "ACTIVE" ? "进行中" : record.status === "SETTLED" ? "已结算" : record.status === "REFUNDED" ? "已退款" : "已作废";
               const isFirstActiveOrderForMarket = record.status === "ACTIVE" && detailUserBets.find((item) => item.marketId === record.marketId && item.status === "ACTIVE")?.id === record.id;
               return <div className="user-bet-ledger-row" key={record.id}>
-                <span><strong>{market ? `${market.home} vs ${market.away}` : `第 ${record.week} 周比赛`}</strong><small>{new Date(record.createdAt).toLocaleString("zh-CN", { hour12: false })}</small></span>
+                <span><strong>{record.matchup}</strong><small>{new Date(record.createdAt).toLocaleString("zh-CN", { hour12: false })}</small></span>
                 <span><strong>{record.optionLabel}</strong><small>第 {record.week} 周</small></span>
                 <span><strong>{money.format(record.amount)}</strong><small>竞猜币</small></span>
                 <span><b className={`user-bet-status status-${record.status.toLowerCase()}`}>{statusLabel}</b><small>{record.payout === null ? "尚未到账" : `到账 ${money.format(record.payout)}`}</small></span>
@@ -2869,7 +2917,7 @@ function Admin({
               <span><b>{money.format(participant.stake)} 竞猜币</b><small>{new Date(participant.joinedAt).toLocaleString("zh-CN", { hour12: false })}</small></span>
               <em className={`entry-status-${participant.status.toLowerCase()}`}>{participant.status === "ACTIVE" ? "闯关中" : participant.status === "WON" ? `闯关成功 +${money.format(participant.payout ?? 0)}` : participant.status === "LOST" ? "闯关失败" : "已退款"}</em>
             </summary>
-            <div>{participant.legs.map((leg, index) => <p className={`leg-status-${leg.status.toLowerCase()}`} key={`${participant.orderId}-${leg.marketId}`}><span>{index + 1}. {leg.matchup}</span><strong>{leg.optionLabel}</strong><i>{leg.status === "PENDING" ? "待赛果" : leg.status === "WON" ? "命中" : "未命中"}</i></p>)}</div>
+            <div>{participant.legs.map((leg, index) => <p className={`leg-status-${leg.status.toLowerCase()}`} key={`${participant.orderId}-${leg.marketId}`}><span>{index + 1}. {leg.matchup}</span><strong>{leg.optionLabel}</strong><i>{leg.status === "VOIDED" ? "已作废" : leg.status === "PENDING" ? "待赛果" : leg.status === "WON" ? "命中" : "未命中"}</i></p>)}</div>
           </details>)}
           {round.participants.length === 0 && <div className="bet-detail-empty">本期暂无用户参与闯关</div>}
         </div>

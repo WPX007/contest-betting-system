@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { authErrorResponse, requireUser } from "@/lib/auth/session";
 import { calculateParlayPool } from "@/lib/parlay-pool";
-import { listMyParlays } from "@/lib/services/parlay-service";
+import { listMyParlays, parlayPeriodKey } from "@/lib/services/parlay-service";
 
 export async function GET() {
   try {
@@ -11,11 +11,11 @@ export async function GET() {
       data: entries.map((entry) => ({
         id: entry.id,
         scope: entry.round.scope,
-        dayKey: entry.round.dayKey,
+        dayKey: parlayPeriodKey(entry.round.dayKey),
         stake: entry.stake,
         status: entry.status,
         payout: entry.payout,
-        pool: calculateParlayPool({
+        pool: entry.round.status === "VOIDED" ? 0 : calculateParlayPool({
           basePool: entry.round.basePool,
           carryover: entry.round.carryover,
           ticketStake: entry.round.ticketStake,

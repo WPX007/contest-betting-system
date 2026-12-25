@@ -10,6 +10,8 @@ export type MarketOption = {
 
 export type Market = {
   id: string;
+  matchId?: string;
+  matchUpdatedAt?: string;
   week?: number;
   title: string;
   bestOf: 1 | 2 | 3;

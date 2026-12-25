@@ -10,13 +10,18 @@ export async function GET(request: Request) {
     const marketId = new URL(request.url).searchParams.get("marketId") ?? undefined;
     const bets = await prisma.bet.findMany({
       where: marketId ? { marketId } : undefined,
-      include: { user: { include: { team: true } }, option: true, market: { include: { match: true } } },
+      include: {
+        user: { include: { team: true } },
+        option: true,
+        market: { include: { match: { include: { homeTeam: true, awayTeam: true } } } },
+      },
       orderBy: { createdAt: "desc" },
     });
     return NextResponse.json({
       data: bets.map((bet) => ({
         id: bet.id,
         marketId: bet.marketId,
+        matchup: `${bet.market.match.homeTeam.name} vs ${bet.market.match.awayTeam.name}`,
         week: bet.market.match.weekNumber,
         userId: bet.userId,
         userName: bet.user.name,

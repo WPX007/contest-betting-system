@@ -39,7 +39,7 @@ export const marketInclude = {
 type MarketWithDetails = Prisma.MarketGetPayload<{ include: typeof marketInclude }>;
 
 async function getMarketRecord(id: string) {
-  return prisma.market.findUnique({ where: { id }, include: marketInclude });
+  return prisma.market.findUnique({ where: { id, status: { not: "VOIDED" } }, include: marketInclude });
 }
 
 function formatMarketTime(date: Date) {
@@ -60,11 +60,11 @@ export function marketView(market: MarketWithDetails) {
   const options = [...market.options].sort((first, second) => order[optionKey(first)] - order[optionKey(second)]);
   const optionTotals = options.map((option) => option.injectedAmount + option.bets.reduce((total, bet) => total + bet.stake, 0));
   const pool = optionTotals.reduce((total, amount) => total + amount, 0);
-  const state = market.status === MarketStatus.VOIDED
-    ? "CLOSED"
-    : market.status;
+  const state = market.status;
   return {
     id: market.id,
+    matchId: market.matchId,
+    matchUpdatedAt: market.match.updatedAt.toISOString(),
     week: market.match.weekNumber,
     title: market.title,
     bestOf: market.match.bestOf,
@@ -110,6 +110,7 @@ export async function listMarkets(week?: number) {
   await ensurePlayoffMarketOptions();
   const records = await prisma.market.findMany({
     where: {
+      status: { not: MarketStatus.VOIDED },
       ...(week ? { match: { weekNumber: week } } : {}),
       OR: [
         { status: { not: MarketStatus.DRAFT } },

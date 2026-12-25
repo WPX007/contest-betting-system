@@ -38,6 +38,10 @@ export function currentShanghaiDayKey(now = new Date()) {
   }).format(now);
 }
 
+export function parlayPeriodKey(dayKey: string) {
+  return dayKey.split("#void:", 1)[0];
+}
+
 export async function getParlayOffer(scope: ParlayScope = ParlayScope.DAILY, requestedKey?: string) {
   const weeklyTrack = scope === ParlayScope.WEEKLY_A ? Track.A : scope === ParlayScope.WEEKLY_B ? Track.B : null;
   const isWeekly = scope !== ParlayScope.DAILY;
@@ -53,6 +57,7 @@ export async function getParlayOffer(scope: ParlayScope = ParlayScope.DAILY, req
       _count: { select: { entries: true } },
     },
   });
+  if (existing?.status === ParlayRoundStatus.VOIDED) throw new Error("该期过关已作废");
   if (existing) return existing;
   const week = isWeekly ? Number(dayKey.match(/^week-(\d+)/)?.[1]) : null;
   if (isWeekly && (!Number.isInteger(week) || week !== currentCompetitionWeek())) throw new Error("本周串关仅开放当前周");

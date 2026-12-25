@@ -8,7 +8,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     await requireUser();
     const { id } = await context.params;
     const market = await prisma.market.findUnique({
-      where: { id },
+      where: { id, status: { not: "VOIDED" } },
       select: {
         match: {
           select: {

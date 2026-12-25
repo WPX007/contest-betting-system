@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { authErrorResponse, requireAdmin } from "@/lib/auth/session";
 import { calculateParlayPool, ticketPoolContribution } from "@/lib/parlay-pool";
 import { prisma } from "@/lib/prisma";
-import { syncFailedParlayEntries } from "@/lib/services/parlay-service";
+import { parlayPeriodKey, syncFailedParlayEntries } from "@/lib/services/parlay-service";
 
 export async function GET() {
   try {
@@ -33,13 +33,13 @@ export async function GET() {
       data: rounds.map((round) => ({
         id: round.id,
         scope: round.scope,
-        dayKey: round.dayKey,
+        dayKey: parlayPeriodKey(round.dayKey),
         status: round.status,
         ticketStake: round.ticketStake,
         basePool: round.basePool,
         ticketPoolBonusMultiplier: round.ticketPoolBonusBps / 10_000,
         ticketPoolContribution: ticketPoolContribution(round.ticketStake, round.ticketPoolBonusBps),
-        pool: calculateParlayPool({
+        pool: round.status === "VOIDED" ? 0 : calculateParlayPool({
           basePool: round.basePool,
           carryover: round.carryover,
           ticketStake: round.ticketStake,

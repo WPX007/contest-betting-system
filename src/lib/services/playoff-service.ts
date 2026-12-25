@@ -35,7 +35,7 @@ async function loadPlayoffTeams(track: "A" | "B", homeTeamId: string, awayTeamId
 
 export async function ensurePlayoffMarketOptions() {
   const matches = await prisma.match.findMany({
-    where: { isPlayoff: true },
+    where: { isPlayoff: true, status: { not: "CANCELLED" } },
     include: {
       homeTeam: true,
       awayTeam: true,
@@ -117,21 +117,21 @@ export async function createPlayoffMatch(adminId: string, input: PlayoffInput) {
 export async function configurePlayoffMatch(adminId: string, marketId: string, input: PlayoffInput) {
   assertPlayoffTime(input.scheduledAt);
   const { home, away } = await loadPlayoffTeams(input.track, input.homeTeamId, input.awayTeamId);
-  const market = await prisma.market.findUniqueOrThrow({
-    where: { id: marketId },
-    include: {
-      match: true,
-      options: { orderBy: { id: "asc" } },
-      _count: { select: { parlayLegs: true, bets: true } },
-    },
-  });
-  if (!isPlayoffMatch(market.match)) throw new Error("仅加赛可由管理员随时修改比赛和队伍信息");
-  if (market.status === MarketStatus.SETTLED || market.status === MarketStatus.VOIDED) {
-    throw new Error("已结算或已作废的加赛不能再修改");
-  }
-  if (market._count.parlayLegs > 0) throw new Error("该加赛已进入过关，不能修改比赛或队伍信息");
-
   return prisma.$transaction(async (tx) => {
+    const market = await tx.market.findUniqueOrThrow({
+      where: { id: marketId },
+      include: {
+        match: true,
+        options: { orderBy: { id: "asc" } },
+        _count: { select: { parlayLegs: true, bets: true } },
+      },
+    });
+    if (!isPlayoffMatch(market.match)) throw new Error("仅加赛可由管理员随时修改比赛和队伍信息");
+    if (market.status === MarketStatus.SETTLED || market.status === MarketStatus.VOIDED) {
+      throw new Error("已结算或已作废的加赛不能再修改");
+    }
+    if (market._count.parlayLegs > 0) throw new Error("该加赛已进入过关，不能修改比赛或队伍信息");
+
     const refundedBets = await refundActiveMarketBets(tx, market.id, "管理员重新设置加赛，原订单退款");
     await reverseMarketLiquidity(tx, market.id, "重新设置加赛，退回盘口注入");
     const now = new Date();

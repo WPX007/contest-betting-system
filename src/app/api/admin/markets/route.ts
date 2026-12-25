@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { LedgerReason, MatchScheduleStatus, MarketStatus } from "@/generated/prisma/enums";
+import { LedgerReason, MarketStatus } from "@/generated/prisma/enums";
 import { authErrorResponse, requireAdmin } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
+import { adminDeleteMatch } from "@/lib/services/delete-match-service";
 import { debitHouseWallet, seedMarketOpeningLiquidity } from "@/lib/services/house-wallet";
 import { listMarkets } from "@/lib/services/market-service";
 import { adminClearMatchTime, adminConfigureMatchPairing, adminRescheduleMatch } from "@/lib/services/match-schedule-service";
@@ -49,27 +50,26 @@ export async function PATCH(request: Request) {
     const admin = await requireAdmin();
     const body = await request.json();
     const action = z.string().parse(body.action);
+    if (action === "DELETE_MATCH") {
+      const input = z.object({ matchId: z.string().min(1), updatedAt: z.string().datetime() }).parse(body);
+      return NextResponse.json({ data: await adminDeleteMatch(admin.id, input.matchId, input.updatedAt) });
+    }
     if (action === "STATUS") {
       const input = z.object({
         ids: z.array(z.string().min(1)).min(1),
-        status: z.enum(["OPEN", "CLOSED", "PENDING_REVIEW", "VOIDED"]),
+        status: z.enum(["OPEN", "CLOSED", "PENDING_REVIEW"]),
       }).parse(body);
       const status = input.status as MarketStatus;
-      const unconfirmedCount = await prisma.market.count({
-        where: {
-          id: { in: input.ids },
-          OR: [
-            { status: MarketStatus.DRAFT },
-            { match: { scheduleStatus: { not: MatchScheduleStatus.CONFIRMED } } },
-          ],
-        },
-      });
-      if (unconfirmedCount > 0) throw new Error("比赛时间尚未由双方确认，不能修改盘口状态");
       await prisma.$transaction(async (tx) => {
-        await tx.market.updateMany({
-          where: { id: { in: input.ids } },
+        const updated = await tx.market.updateMany({
+          where: {
+            id: { in: input.ids },
+            status: { in: ["OPEN", "CLOSED", "PENDING_REVIEW"] },
+            match: { scheduleStatus: "CONFIRMED", status: { not: "CANCELLED" } },
+          },
           data: { status, closedAt: status === MarketStatus.OPEN ? null : new Date() },
         });
+        if (updated.count !== input.ids.length) throw new Error("包含未确认、已删除或已结算的比赛，请刷新后重试");
         if (status === MarketStatus.OPEN) {
           for (const marketId of input.ids) await seedMarketOpeningLiquidity(tx, marketId);
         }

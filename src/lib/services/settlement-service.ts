@@ -15,44 +15,53 @@ import { calculateParlayPool, ticketPoolContribution } from "@/lib/parlay-pool";
 import { prisma } from "@/lib/prisma";
 import { creditHouseWallet } from "@/lib/services/house-wallet";
 
+export async function refundStake(
+  tx: Prisma.TransactionClient,
+  order: { id: string; userId: string; stake: number },
+  reason: "BET_REFUND" | "PARLAY_REFUND",
+  note: string,
+) {
+  const wallet = await tx.wallet.update({
+    where: { userId_asset: { userId: order.userId, asset: AssetType.BET_COIN } },
+    data: { balance: { increment: order.stake }, version: { increment: 1 } },
+  });
+  await tx.ledgerEntry.create({
+    data: {
+      walletId: wallet.id,
+      amount: order.stake,
+      balanceAfter: wallet.balance,
+      reason,
+      reference: `${reason === LedgerReason.BET_REFUND ? "bet" : "parlay"}:${order.id}`,
+      note,
+    },
+  });
+}
+
 async function refundBetRecords(
   tx: Prisma.TransactionClient,
   bets: Array<{ id: string; userId: string; stake: number }>,
   note: string,
 ) {
   for (const bet of bets) {
-    const wallet = await tx.wallet.findUniqueOrThrow({
-      where: { userId_asset: { userId: bet.userId, asset: AssetType.BET_COIN } },
-    });
-    const balanceAfter = wallet.balance + bet.stake;
-    await tx.wallet.update({
-      where: { id: wallet.id },
-      data: { balance: balanceAfter, version: { increment: 1 } },
-    });
-    await tx.ledgerEntry.create({
-      data: {
-        walletId: wallet.id,
-        amount: bet.stake,
-        balanceAfter,
-        reason: LedgerReason.BET_REFUND,
-        reference: `bet:${bet.id}`,
-        note,
-      },
-    });
+    await refundStake(tx, bet, LedgerReason.BET_REFUND, note);
     await tx.bet.update({
       where: { id: bet.id },
       data: { status: BetStatus.REFUNDED, refundedAt: new Date(), payout: bet.stake },
     });
   }
-  return bets.length;
+  return { refundedBets: bets.length, refundedAmount: bets.reduce((sum, bet) => sum + bet.stake, 0) };
 }
 
-export async function refundActiveMarketBets(tx: Prisma.TransactionClient, marketId: string, note: string) {
+export async function refundActiveMarketOrders(tx: Prisma.TransactionClient, marketId: string, note: string) {
   const bets = await tx.bet.findMany({
     where: { marketId, status: BetStatus.ACTIVE },
     select: { id: true, userId: true, stake: true },
   });
   return refundBetRecords(tx, bets, note);
+}
+
+export async function refundActiveMarketBets(tx: Prisma.TransactionClient, marketId: string, note: string) {
+  return (await refundActiveMarketOrders(tx, marketId, note)).refundedBets;
 }
 
 export async function refundUserMarketBets(
@@ -66,11 +75,7 @@ export async function refundUserMarketBets(
     select: { id: true, userId: true, stake: true },
   });
   if (bets.length === 0) throw new Error("该用户在这场比赛没有可撤销的进行中竞猜");
-  await refundBetRecords(tx, bets, note);
-  return {
-    refundedBets: bets.length,
-    refundedAmount: bets.reduce((total, bet) => total + bet.stake, 0),
-  };
+  return refundBetRecords(tx, bets, note);
 }
 
 export async function refundMarket(marketId: string, note: string) {
@@ -191,11 +196,11 @@ export async function settleMarket(input: {
     await creditHouseWallet(tx, rake, LedgerReason.SYSTEM_RECOVERY, `house-rake:${market.id}`, "单场竞猜后台抽水");
 
     await tx.parlayLeg.updateMany({
-      where: { marketId: market.id, optionId: winnerOptionId },
+      where: { marketId: market.id, optionId: winnerOptionId, status: ParlayLegStatus.PENDING },
       data: { status: ParlayLegStatus.WON },
     });
     await tx.parlayLeg.updateMany({
-      where: { marketId: market.id, optionId: { not: winnerOptionId } },
+      where: { marketId: market.id, optionId: { not: winnerOptionId }, status: ParlayLegStatus.PENDING },
       data: { status: ParlayLegStatus.LOST },
     });
     await tx.parlayEntry.updateMany({
