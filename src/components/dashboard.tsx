@@ -9,7 +9,7 @@ import { BO3_SCORE_HINT, isPlayoffMatch, isValidBo3Score, KNOCKOUT_OPENING_STAKE
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { ticketPoolContribution, type ParlayBasePools } from "@/lib/parlay-pool";
 import { RECHARGE_PLANS, rechargeCreditedAmount } from "@/lib/recharge-plans";
-import { calculateSettlement, validateStake } from "@/lib/settlement";
+import { estimateWinnings, quoteBet, validateStake } from "@/lib/settlement";
 import { MyBetsPanel, type BetOrder, type ParlayOrder } from "@/components/my-bets-panel";
 import { WalletPanel, type HouseTreasury, type WalletEntry } from "@/components/wallet-panel";
 
@@ -198,6 +198,17 @@ type AdminParlayRound = {
 };
 
 const money = new Intl.NumberFormat("zh-CN");
+const signedMoney = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero" });
+
+function myWinnings(market: Market) {
+  const option = market.options.find((item) => item.myStakes?.length);
+  if (!option?.myStakes || !market.settlementRatios) return null;
+  return {
+    option,
+    ...estimateWinnings(market.pool, option.amount, option.myStakes, market.settlementRatios, 0, option.manualOddsBps),
+  };
+}
+
 const emptyMarket: Market = {
   id: "",
   title: "待配置比赛",
@@ -470,7 +481,7 @@ export function Dashboard() {
   const [balance, setBalance] = useState(0);
   const [selectedMarketId, setSelectedMarketId] = useState("");
   const [optionId, setOptionId] = useState("");
-  const [stake, setStake] = useState(100);
+  const [stakeDraft, setStakeDraft] = useState<{ key: string; amount: number } | null>(null);
   const [notice, setNotice] = useState("");
   const [marketStatus, setMarketStatus] = useState<Record<string, string>>({});
   const [parlaySelections, setParlaySelections] = useState<Record<string, string>>({});
@@ -661,26 +672,25 @@ export function Dashboard() {
     [marketStatus, scopeMarkets, statusFilter],
   );
   const selectedMarket = displayedMarkets.find((market) => market.id === selectedMarketId) ?? displayedMarkets[0] ?? scopeMarkets[0] ?? visibleMarkets[0] ?? emptyMarket;
-  const selectedMarketBets = myBets.filter((bet) => bet.marketId === selectedMarket.id && bet.status === "ACTIVE");
-  const lockedOptionId = selectedMarketBets[0]?.optionId;
+  const winnings = myWinnings(selectedMarket);
+  const lockedOptionId = winnings?.option.id;
   const ownTeamRequiredOptionKey = ownTeamRequiredOption(sessionUser?.teamId, selectedMarket);
   const ownTeamOptionId = selectedMarket.options.find((option) => option.key === ownTeamRequiredOptionKey)?.id;
   const selectedOption = selectedMarket.options.find((option) => option.id === (lockedOptionId ?? ownTeamOptionId ?? optionId)) ?? selectedMarket.options[0];
   const selectedOptionRestrictedByOwnMatch = ownTeamOptionIsRestricted(sessionUser?.teamId, selectedMarket, selectedOption);
-  const existingMarketStake = selectedMarketBets.reduce((total, bet) => total + bet.stake, 0);
+  const draftKey = `${sessionUser?.id}:${selectedMarket.id}:${lockedOptionId ?? "new"}`;
+  const stake = stakeDraft?.key === draftKey ? stakeDraft.amount : lockedOptionId ? 0 : 100;
+  const setStake = (amount: number) => setStakeDraft({ key: draftKey, amount });
   const selectedState = marketStatus[selectedMarket.id] ?? selectedMarket.state;
   const winnerOnly = selectedMarket.options.length === 2;
-  const potential = useMemo(
-    () => calculateSettlement({
-      totalPool: selectedMarket.pool + stake,
-      winnerPool: selectedOption.amount + stake,
-      stake,
-      returnRatio: ratios.returnPercent / 100,
-      prizeRatio: ratios.prizePercent / 100,
-    }),
-    [ratios, selectedMarket, selectedOption, stake],
-  );
   const validation = validateStake(balance, stake);
+  const settlementRatios = selectedMarket.settlementRatios;
+  const potential = selectedState === "OPEN" && validation.valid && settlementRatios
+    ? quoteBet(selectedMarket.pool, selectedOption.amount, stake, settlementRatios, selectedOption.manualOddsBps)
+    : null;
+  const afterTopUp = potential && settlementRatios && winnings && selectedOption.myStakes
+    ? estimateWinnings(selectedMarket.pool, selectedOption.amount, selectedOption.myStakes, settlementRatios, stake, selectedOption.manualOddsBps)
+    : null;
   const sessionPoints = sessionUser?.points ?? 0;
   const isAdminSession = sessionUser?.isAdmin === true;
   const isBettingRestrictedSession = isAdminSession;
@@ -1019,9 +1029,9 @@ export function Dashboard() {
     const market = visibleMarkets.find((item) => item.id === id);
     if (!market) return;
     setSelectedMarketId(id);
-    const existingBet = myBets.find((bet) => bet.marketId === id && bet.status === "ACTIVE");
+    const existingBet = market.options.find((option) => option.myStakes?.length);
     const preferredOption = market.options.find((option) => option.id === preferredOptionId);
-    setOptionId(existingBet?.optionId ?? preferredOption?.id ?? market.options[0].id);
+    setOptionId(existingBet?.id ?? preferredOption?.id ?? market.options[0].id);
     setNotice("");
   }
 
@@ -1166,7 +1176,11 @@ export function Dashboard() {
       setNotice(validation.message);
       return;
     }
-    if (!window.confirm(`确认下注 ${stake} 竞猜币？\n${selectedMarket.home} vs ${selectedMarket.away}\n预测：${selectedOption.label}`)) return;
+    if (!potential || !settlementRatios) return;
+    const summary = afterTopUp
+      ? `加注后本场累计 ${money.format(afterTopUp.totalStake)}，猜中预计到账 ${money.format(afterTopUp.payout)}，净收益 ${signedMoney.format(afterTopUp.net)}`
+      : `猜中预计到账 ${money.format(potential.payout)}，净收益 ${signedMoney.format(potential.payout - stake)}`;
+    if (!window.confirm(`确认${lockedOptionId ? "加注" : "下注"} ${stake} 竞猜币？\n${selectedMarket.home} vs ${selectedMarket.away}\n预测：${selectedOption.label}\n${summary} 竞猜币，以最终结算为准。`)) return;
     setSubmittingBet(true);
     try {
       const receipt = await apiRequest<{ acceptedOdds: number; balanceAfter: number }>("/api/bets", {
@@ -1175,13 +1189,16 @@ export function Dashboard() {
           marketId: selectedMarket.id,
           optionId: selectedOption.id,
           stake,
+          settlementRatios,
           idempotencyKey: createIdempotencyKey(),
         }),
       });
       setBalance(receipt.balanceAfter);
+      setStakeDraft(null);
       await refreshData(false);
-      setNotice(`${lockedOptionId ? "加注" : "竞猜"}已受理：${selectedOption.label}，受理赔率 ${receipt.acceptedOdds.toFixed(2)}×，${lockedOptionId ? "加注" : "下注"} ${stake} 竞猜币。`);
+      setNotice(`${lockedOptionId ? "加注" : "竞猜"}已受理：${selectedOption.label}，${stake} 竞猜币，受理时约 ${receipt.acceptedOdds.toFixed(2)}×，以最终结算为准。`);
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409) void loadMarkets().catch(() => {});
       setNotice(error instanceof Error ? error.message : "下注失败");
     } finally {
       setSubmittingBet(false);
@@ -1331,12 +1348,12 @@ export function Dashboard() {
 
   async function settleAdminMarket(marketId: string, homeScore: number, awayScore: number) {
     try {
-      const result = await apiRequest<{ totalPool: number; winnerPool: number; settledBets: number }>("/api/admin/markets", {
+      const result = await apiRequest<{ settledBets: number; shortfall: number }>("/api/admin/markets", {
         method: "PATCH",
         body: JSON.stringify({ action: "SETTLE", marketId, homeScore, awayScore }),
       });
       await refreshData(true);
-      setNotice(`比赛已完成结算：比分 ${homeScore}:${awayScore}，处理 ${result.settledBets} 笔竞猜币订单。`);
+      setNotice(`比赛已完成结算：比分 ${homeScore}:${awayScore}，处理 ${result.settledBets} 笔竞猜币订单。${result.shortfall ? `系统已补差 ${money.format(result.shortfall)} 竞猜币。` : ""}`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "比赛结算失败");
     }
@@ -1344,12 +1361,12 @@ export function Dashboard() {
 
   async function settleRefereeMarket(marketId: string, homeScore: number, awayScore: number) {
     try {
-      const result = await apiRequest<{ settledBets: number }>("/api/referee/settlement", {
+      const result = await apiRequest<{ settledBets: number; shortfall: number }>("/api/referee/settlement", {
         method: "POST",
         body: JSON.stringify({ marketId, homeScore, awayScore }),
       });
       await Promise.all([refreshData(false), loadParlayStatus()]);
-      setNotice(`比赛已完成结算：比分 ${homeScore}:${awayScore}，处理 ${result.settledBets} 笔竞猜币订单。`);
+      setNotice(`比赛已完成结算：比分 ${homeScore}:${awayScore}，处理 ${result.settledBets} 笔竞猜币订单。${result.shortfall ? `系统已补差 ${money.format(result.shortfall)} 竞猜币。` : ""}`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "比赛结算失败");
     }
@@ -1486,11 +1503,8 @@ export function Dashboard() {
   }
 
   async function saveClosedOdds(marketId: string, odds: Record<string, number>, reason: string) {
-    const market = allConfiguredMarkets.find((item) => item.id === marketId);
-    if (!market) return;
-    const byOptionId = Object.fromEntries(market.options.map((option) => [option.id, odds[option.key ?? "away"]]));
     try {
-      await apiRequest("/api/admin/markets", { method: "PATCH", body: JSON.stringify({ action: "ODDS", marketId, odds: byOptionId, reason }) });
+      await apiRequest("/api/admin/markets", { method: "PATCH", body: JSON.stringify({ action: "ODDS", marketId, odds, reason }) });
       await refreshData(true);
       setNotice("封盘赔率已调整并锁定，修改原因与操作人已写入审计记录。");
     } catch (error) {
@@ -1589,12 +1603,13 @@ export function Dashboard() {
 
   function renderMarketCard(market: Market) {
     const state = marketStatus[market.id] ?? market.state;
-    const ownBets = myBets.filter((bet) => bet.marketId === market.id && bet.status !== "REFUNDED" && bet.status !== "VOIDED");
-    const ownBetAmount = ownBets.reduce((total, bet) => total + bet.stake, 0);
-    const ownBetLabels = Array.from(new Set(ownBets.map((bet) => bet.optionLabel))).join("、");
+    const estimate = myWinnings(market);
+    const ownBets = myBets.filter((bet) => bet.marketId === market.id && bet.status === "SETTLED");
+    const ownBetAmount = estimate?.totalStake ?? ownBets.reduce((total, bet) => total + bet.stake, 0);
+    const ownBetLabels = estimate?.option.label ?? Array.from(new Set(ownBets.map((bet) => bet.optionLabel))).join("、");
     const ownPayout = ownBets.reduce((total, bet) => total + (bet.payout ?? 0), 0);
     const ownProfit = ownPayout - ownBetAmount;
-    const showOwnProfit = state === "SETTLED" && ownBetAmount > 0 && ownBets.every((bet) => bet.status === "SETTLED");
+    const showOwnProfit = state === "SETTLED" && ownBets.length > 0;
     const hasExactStartTime = /\d{1,2}:\d{2}/.test(market.time);
     const finalScore = state === "SETTLED"
       ? market.score ?? "待定"
@@ -1649,7 +1664,7 @@ export function Dashboard() {
               tabIndex={0}
             >
               <small>{option.key === "home" || option.id === "home" ? "主胜" : option.key === "draw" || option.id === "draw" ? "平局" : "客胜"}</small>
-              <b>{option.oddsBps ? (option.oddsBps / 10000).toFixed(2) : option.amount > 0 ? (ratios.returnPercent / 100 + ratios.prizePercent / 100 * market.pool / option.amount).toFixed(2) : "—"}</b>
+              <b>{option.oddsBps !== undefined && option.amount > 0 ? (option.oddsBps / 10_000).toFixed(2) : "—"}</b>
             </span>
           ))}
         </div>
@@ -1659,7 +1674,7 @@ export function Dashboard() {
             <strong>{ownProfit > 0 ? "+" : ""}{money.format(ownProfit)}</strong>
             <small>预测 {ownBetLabels} · 押注 {money.format(ownBetAmount)} · 到账 {money.format(ownPayout)}</small>
           </div>
-          : ownBetAmount > 0 && <div className="personal-result"><span className="has-bet">{ownBetLabels}</span></div>}
+          : estimate && <div className="personal-result"><span className="has-bet">{ownBetLabels} · 猜中预估净收益 {signedMoney.format(estimate.net)}</span></div>}
       </article>
     );
   }
@@ -1918,21 +1933,43 @@ export function Dashboard() {
               <p className="subtle">{selectedMarket.title} · {selectedMarket.closesIn}</p>
               <div className="options">
                 {selectedMarket.options.map((option) => {
-                  const multiplier = option.oddsBps ? option.oddsBps / 10000 : ratios.returnPercent / 100 + (ratios.prizePercent / 100 * (selectedMarket.pool + stake)) / (option.amount + stake);
+                  const projected = option.id === selectedOption.id && potential;
+                  const odds = projected ? projected.oddsBps : option.manualOddsBps ?? (option.amount > 0 ? option.oddsBps : undefined);
                   const restrictedByOwnMatch = ownTeamOptionIsRestricted(sessionUser.teamId, selectedMarket, option);
                   const lockedOut = Boolean((lockedOptionId && option.id !== lockedOptionId) || restrictedByOwnMatch);
                   return <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || lockedOut} key={option.id} className={`${option.id === selectedOption.id ? "option active" : "option"}${lockedOut ? " option-locked" : ""}`} onClick={() => setOptionId(option.id)} title={restrictedByOwnMatch ? (winnerOnly ? "自己上场只能竞猜本队获胜" : "自己上场只能竞猜本队 2:0 获胜") : undefined}>
-                    <span>{option.label}</span><strong>约 {multiplier.toFixed(2)}×</strong><small>当前 {money.format(option.amount)}</small>
+                    <span>{option.label}</span><strong>{odds === undefined ? "—" : option.manualOddsBps != null ? `锁定 ${odds / 10_000}×` : `约 ${(odds / 10_000).toFixed(2)}×`}</strong>
+                    <small>{projected ? `下注后奖池 ${money.format(option.amount + stake)}` : `当前奖池 ${money.format(option.amount)}`}</small>
                   </button>;
                 })}
               </div>
-              {lockedOptionId && <div className="selection-lock">已锁定结果：<strong>{selectedOption.label}</strong><span>本场已下注 {money.format(existingMarketStake)}，只能继续加注该结果</span></div>}
+              {winnings && <div className="selection-lock wager-summary" aria-live="polite">
+                已锁定结果：<strong>{winnings.option.label}</strong>
+                <div className="wager-net">猜中预估净收益
+                  <b className={winnings.net < 0 ? "negative" : winnings.net > 0 ? "positive" : ""}>{signedMoney.format(winnings.net)} <small>竞猜币</small></b>
+                </div>
+                <div className="wager-totals">
+                  <span>累计下注 <b>{money.format(winnings.totalStake)}</b></span>
+                  <span>猜中预计到账 <b>{money.format(winnings.payout)}</b></span>
+                </div>
+                <span>{winnings.option.manualOddsBps != null ? "按锁定赔率逐笔计算，已含本金返还。" : "按当前奖池逐笔计算。"}不含未提交的加注，最终以结算为准。</span>
+              </div>}
               {ownTeamRequiredOptionKey && <div className="selection-lock own-team-bet-rule">本队参赛限制：<strong>{winnerOnly ? "仅可竞猜本队获胜" : "仅可竞猜本队 2:0 获胜"}</strong><span>{winnerOnly ? "只能猜胜或负；同盟队伍不受影响" : "客队获胜选项在比分中显示为 0:2；同盟队伍不受影响"}</span></div>}
-              <label className="stake-label">下注额 <span>可用 {money.format(balance)}</span></label>
+              <label className="stake-label">{lockedOptionId ? "加注额" : "下注额"} <span>可用 {money.format(balance)}</span></label>
               <div className="stake-input"><input disabled={isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} value={stake} type="number" min="50" max={validation.cap} onChange={(event) => setStake(Math.max(0, Number(event.target.value)))} /><span>竞猜币</span></div>
               <div className="quick-stakes">{[50, 100, validation.cap].map((value, index) => <button disabled={isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch || value < 50} key={`${value}-${index}`} onClick={() => setStake(value)}>{index === 2 ? "最大" : value}</button>)}</div>
-              <div className="estimate"><span>预估到账</span><strong>{money.format(potential.payout)} <small>竞猜币</small></strong><p>包含本金返还 {potential.returnedStake} + 奖池奖励 {potential.prize}</p></div>
-              <button disabled={submittingBet || isBettingRestrictedSession || selectedState !== "OPEN" || selectedOptionRestrictedByOwnMatch} className="primary" onClick={placeBet}>{submittingBet ? "订单提交中…" : isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号不可下注` : selectedOptionRestrictedByOwnMatch ? (winnerOnly ? "本队参赛仅可选择本队获胜" : "本队参赛仅可选择本队 2:0") : selectedState === "OPEN" ? `${lockedOptionId ? "确认加注" : "确认下注"} ${stake > 0 ? `${money.format(stake)} 竞猜币` : ""}` : stateLabels[selectedState]}</button>
+              {selectedState === "OPEN" && (!lockedOptionId || stake > 0) && <div className="estimate bet-quote" aria-live="polite">
+                {potential && settlementRatios ? <>
+                  <span>本笔{lockedOptionId ? "加注" : "下注"}猜中预估到账</span>
+                  <strong>{money.format(potential.payout)} <small>竞猜币</small></strong>
+                  <div className="quote-row"><span>本金返还 · {settlementRatios.returnRatioBps / 100}%</span><b>{money.format(potential.returnedStake)}</b></div>
+                  <div className="quote-row"><span>{selectedOption.manualOddsBps != null ? "锁定赔率奖励" : `奖池分配 · ${settlementRatios.prizeRatioBps / 100}%`}</span><b>+{money.format(potential.prize)}</b></div>
+                  {afterTopUp && <div className="quote-row"><span>加注后本场预计到账</span><b>{money.format(afterTopUp.payout)}</b></div>}
+                  <div className="quote-row"><span>{afterTopUp ? "加注后本场" : "本笔"}猜中预估净收益</span><b>{signedMoney.format(afterTopUp?.net ?? (potential.payout - stake))}</b></div>
+                  <p>{selectedOption.manualOddsBps != null ? "按锁定赔率逐笔取整，已含本金返还。" : afterTopUp ? "加注后按新奖池重新计算全部订单。" : "返还和奖励分别向下取整。"}最终以结算为准。</p>
+                </> : <span>{validation.valid ? "正在读取结算比例" : validation.message}</span>}
+              </div>}
+              <button disabled={submittingBet || isBettingRestrictedSession || !potential || selectedOptionRestrictedByOwnMatch} className="primary" onClick={placeBet}>{submittingBet ? "订单提交中…" : isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号不可下注` : selectedOptionRestrictedByOwnMatch ? (winnerOnly ? "本队参赛仅可选择本队获胜" : "本队参赛仅可选择本队 2:0") : selectedState === "OPEN" ? `${lockedOptionId ? "确认加注" : "确认下注"} ${stake > 0 ? `${money.format(stake)} 竞猜币` : ""}` : stateLabels[selectedState]}</button>
               <p className="fine-print">{isBettingRestrictedSession ? `${sessionUser.role === "SCOREKEEPER" ? "裁判" : "管理员"}账号仅用于赛事操作和信息核对。` : winnerOnly ? `${selectedMarket.stageLabel ? "淘汰赛为 BO3（三局两胜），" : "加赛只有一场，"}只能猜胜或负。自己上场只能竞猜本队获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。` : "自己上场只能竞猜本队 2:0 获胜；同盟队伍不受影响。首次下注后结果锁定，只能继续加注。"}</p>
             </aside> : <aside className="bet-panel empty-bet-panel"><span>暂无比赛</span><h2>第 {selectedWeek} 周尚未配置赛程</h2><p>管理员创建并设置本周比赛后，竞猜盘口将在这里展示。</p>{sessionUser.isAdmin && <button onClick={() => setActiveTab("后台管理设置")}>前往后台管理设置</button>}</aside>}
           </div>
@@ -2412,13 +2449,10 @@ function Admin({
   const [weeklyBParlayForm, setWeeklyBParlayForm] = useState(weeklyBParlayConfig);
   const [ratioForm, setRatioForm] = useState(ratios);
   const openMarkets = allAdminMarkets.filter((market) => (statuses[market.id] ?? market.state) === "OPEN");
-  const closedMarkets = allAdminMarkets.filter((market) => (statuses[market.id] ?? market.state) === "CLOSED");
   const settlementMarkets = allAdminMarkets.filter((market) => ["CLOSED", "PENDING_REVIEW"].includes(statuses[market.id] ?? market.state));
-  const [oddsMarketId, setOddsMarketId] = useState(closedMarkets[0]?.id ?? "");
-  const [homeOdds, setHomeOdds] = useState(2.5);
-  const [drawOdds, setDrawOdds] = useState(1.8);
-  const [awayOdds, setAwayOdds] = useState(3.1);
-  const [oddsReason, setOddsReason] = useState("封盘后人工校准");
+  const [oddsMarketId, setOddsMarketId] = useState("");
+  const [oddsDraft, setOddsDraft] = useState<Record<string, string>>({});
+  const [oddsReason, setOddsReason] = useState("");
   const [liquidityMarketId, setLiquidityMarketId] = useState(openMarkets[0]?.id ?? "");
   const [liquidityAmounts, setLiquidityAmounts] = useState<Record<"home" | "draw" | "away", number>>({ home: 0, draw: 0, away: 0 });
   const [liquidityBusy, setLiquidityBusy] = useState(false);
@@ -2473,7 +2507,7 @@ function Admin({
   const liquidityMarket = openMarkets.find((market) => market.id === liquidityMarketId) ?? openMarkets[0];
   const settlementWinnerOnly = settlementMarket?.options.length === 2;
   const settlementResultLabel = settlementHomeScore === settlementAwayScore ? "平局" : settlementHomeScore > settlementAwayScore ? "主胜" : "客胜";
-  const oddsHasDraw = Boolean(closedMarkets.find((market) => market.id === oddsMarketId)?.options.some((option) => option.key === "draw"));
+  const oddsMarket = settlementMarkets.find((market) => market.id === oddsMarketId);
   const perTicketPoolIncrease = ticketPoolContribution(ticket, Math.round(bonusMultiplier * 10_000));
 
   function changeAdminTab(tab: AdminTab) {
@@ -2683,12 +2717,16 @@ function Admin({
   }
 
   function submitOdds() {
-    const oddsValues = oddsHasDraw ? [homeOdds, drawOdds, awayOdds] : [homeOdds, awayOdds];
-    if (!oddsReason.trim() || oddsValues.some((value) => value < 1)) {
-      onNotify("赔率必须不小于 1.00，并填写调整原因。");
+    if (!oddsMarket) return;
+    const changes = oddsMarket.options.filter((option) => oddsDraft[option.id]);
+    const odds = Object.fromEntries(changes.map((option) => [option.id, Number(oddsDraft[option.id])]));
+    if (!changes.length || !oddsReason.trim() || Object.values(odds).some((value) => !Number.isFinite(value) || value < 1 || Number(value.toFixed(4)) !== value)) {
+      onNotify("请填写调整原因及至少一项赔率，最低 1.00，最多四位小数。");
       return;
     }
-    onSaveOdds(oddsMarketId, oddsHasDraw ? { home: homeOdds, draw: drawOdds, away: awayOdds } : { home: homeOdds, away: awayOdds }, oddsReason);
+    const summary = changes.map((option) => `${option.label}：${odds[option.id]}×`).join("\n");
+    if (!window.confirm(`确认锁定第 ${oddsMarket.week} 周 ${oddsMarket.home} vs ${oddsMarket.away} 的赔率？\n${summary}\n中奖按锁定倍率结算（已含本金返还），奖励池不足由系统补差。`)) return;
+    onSaveOdds(oddsMarket.id, odds, oddsReason);
   }
 
   async function submitLiquidity() {
@@ -2832,14 +2870,16 @@ function Admin({
 
       <section className="admin-card admin-wide">
         <div className="admin-card-head"><div><small>封盘后配置</small><h3>调整锁定赔率</h3></div><span>必须记录调整原因</span></div>
+        <div className="admin-warning">仅填写要调整的结果，留空保留原规则。中奖到账 = 每笔下注额 × 锁定赔率，向下取整，已含本金返还。结算时奖励池不足的部分由系统补足。</div>
         <div className="form-grid odds-form">
-          <label>已封盘比赛<SearchableSelect ariaLabel="搜索已封盘比赛" value={oddsMarketId} onChange={setOddsMarketId} options={closedMarkets.map((market) => ({ value: market.id, label: `第 ${market.week ?? 4} 周 · ${market.time} · ${market.home} vs ${market.away}` }))} /></label>
-          <label>主胜赔率<input type="number" min="1" step="0.01" value={homeOdds} onChange={(event) => setHomeOdds(Number(event.target.value))} /></label>
-          {oddsHasDraw && <label>平局赔率<input type="number" min="1" step="0.01" value={drawOdds} onChange={(event) => setDrawOdds(Number(event.target.value))} /></label>}
-          <label>客胜赔率<input type="number" min="1" step="0.01" value={awayOdds} onChange={(event) => setAwayOdds(Number(event.target.value))} /></label>
+          <label>已封盘比赛<SearchableSelect ariaLabel="搜索已封盘比赛" value={oddsMarket?.id ?? ""} onChange={(id) => { setOddsMarketId(id); setOddsDraft({}); setOddsReason(""); }} options={[{ value: "", label: "请选择比赛" }, ...settlementMarkets.map((market) => ({ value: market.id, label: `第 ${market.week} 周 · ${market.time} · ${market.home} vs ${market.away}` }))]} /></label>
+          {oddsMarket?.options.map((option) => <label key={option.id}>
+            {option.label} · {option.manualOddsBps != null ? `锁定 ${option.manualOddsBps / 10_000}×` : `动态 ${option.oddsBps ? `${(option.oddsBps / 10_000).toFixed(2)}×` : "—"}`}
+            <input type="number" min="1" step="0.0001" placeholder="留空不调整" value={oddsDraft[option.id] ?? ""} onChange={(event) => setOddsDraft({ ...oddsDraft, [option.id]: event.target.value })} />
+          </label>)}
           <label className="wide">调整原因<input value={oddsReason} onChange={(event) => setOddsReason(event.target.value)} /></label>
         </div>
-        <button className="admin-primary" disabled={closedMarkets.length === 0} onClick={submitOdds}>保存并锁定赔率</button>
+        <button className="admin-primary" disabled={!oddsMarket} onClick={submitOdds}>保存并锁定赔率</button>
       </section>
     </div>}
 
@@ -3075,11 +3115,11 @@ function Admin({
         {treasury ? <>
           <div className="treasury-summary">
             <div className="treasury-rake"><span>累计单场抽水</span><strong>+{money.format(treasury.rake)}</strong></div>
-            <div className="treasury-pool"><span>单场盘口累计注入</span><strong>-{money.format(treasury.marketInjection)}</strong></div>
+            <div className="treasury-pool"><span>单场注入及赔率补差</span><strong>-{money.format(treasury.marketInjection)}</strong></div>
             <div className="treasury-pool"><span>未结算过关奖池占用</span><strong>-{money.format(treasury.parlayPool)}</strong></div>
             <div className="treasury-net"><span>后台净额</span><strong>{money.format(treasury.total)}</strong></div>
           </div>
-          <div className="admin-warning">计算公式：后台净额 = 累计单场抽水 − 单场盘口累计注入 − 所有未结算过关奖池。门票额外注入包含在过关奖池内。</div>
+          <div className="admin-warning">计算公式：后台净额 = 累计单场抽水 − 单场注入及人工赔率补差 − 所有未结算过关奖池。门票额外注入包含在过关奖池内。</div>
           <div className="treasury-columns">
             <section>
               <h4>单场抽水收入</h4>
@@ -3089,7 +3129,7 @@ function Admin({
               </div>
             </section>
             <section>
-              <h4>单场盘口注入支出</h4>
+              <h4>单场注入及人工赔率补差</h4>
               <div className="treasury-list">
                 {treasury.marketInjections.map((entry) => <div key={entry.id}><span><strong>{entry.note ?? "单场盘口注入"}</strong><small>{new Date(entry.createdAt).toLocaleString("zh-CN", { hour12: false })}</small></span><b>-{money.format(entry.amount)}</b></div>)}
                 {treasury.marketInjections.length === 0 && <p>暂无单场盘口注入</p>}

@@ -5,7 +5,7 @@ import { authErrorResponse, requireAdmin } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
 import { adminDeleteMatch } from "@/lib/services/delete-match-service";
 import { debitHouseWallet, seedMarketOpeningLiquidity } from "@/lib/services/house-wallet";
-import { listMarkets } from "@/lib/services/market-service";
+import { listMarkets, lockMarketOdds } from "@/lib/services/market-service";
 import { adminClearMatchTime, configureMatchPairing, adminRescheduleMatch } from "@/lib/services/match-schedule-service";
 import { configurePlayoffMatch, createPlayoffMatch } from "@/lib/services/playoff-service";
 import { settleMarket } from "@/lib/services/settlement-service";
@@ -85,16 +85,7 @@ export async function PATCH(request: Request) {
         reason: z.string().trim().min(1),
         odds: z.record(z.string(), z.number().min(1)),
       }).parse(body);
-      const options = await prisma.marketOption.findMany({ where: { marketId: input.marketId } });
-      await prisma.$transaction([
-        ...options.filter((option) => input.odds[option.id]).map((option) => prisma.marketOption.update({
-          where: { id: option.id },
-          data: { manualOddsBps: Math.round(input.odds[option.id] * 10000), oddsReason: input.reason },
-        })),
-        prisma.auditLog.create({
-          data: { actorId: admin.id, action: "MARKET_ODDS", target: input.marketId, after: JSON.stringify(input) },
-        }),
-      ]);
+      await lockMarketOdds(admin.id, input);
       return NextResponse.json({ data: { updated: true } });
     }
     if (action === "LIQUIDITY") {
@@ -158,7 +149,7 @@ export async function PATCH(request: Request) {
       }).parse(body);
       const result = await settleMarket(input);
       await prisma.auditLog.create({
-        data: { actorId: admin.id, action: "MARKET_SETTLE", target: input.marketId, after: JSON.stringify(input) },
+        data: { actorId: admin.id, action: "MARKET_SETTLE", target: input.marketId, after: JSON.stringify({ ...input, ...result }) },
       });
       return NextResponse.json({ data: result });
     }

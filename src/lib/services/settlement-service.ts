@@ -14,7 +14,9 @@ import type { Prisma } from "@/generated/prisma/client";
 import { BO3_SCORE_HINT, isKnockoutMatch, isValidBo3Score } from "@/lib/match-format";
 import { calculateParlayPool, ticketPoolContribution } from "@/lib/parlay-pool";
 import { prisma } from "@/lib/prisma";
-import { creditHouseWallet } from "@/lib/services/house-wallet";
+import { creditHouseWallet, debitHouseWallet } from "@/lib/services/house-wallet";
+import { latestRatioSettings } from "@/lib/services/settlement-ratios";
+import { calculateSettlement, distributablePrizePool } from "@/lib/settlement";
 
 export async function refundStake(
   tx: Prisma.TransactionClient,
@@ -131,14 +133,17 @@ export async function settleMarket(input: {
     const winnerPool = winnerOption.injectedAmount + market.bets
       .filter((bet) => bet.optionId === winnerOptionId)
       .reduce((total, bet) => total + bet.stake, 0);
-    const prizePool = Math.floor(totalPool * market.prizeRatioBps / 10000);
+    const savedRatios = await latestRatioSettings(tx);
+    const { returnRatioBps, prizeRatioBps, recoveryRatioBps } = savedRatios ?? market;
+    const manualOddsBps = winnerOption.manualOddsBps;
+    let totalPrizes = 0;
 
     for (const bet of market.bets) {
-      const returned = Math.floor(bet.stake * market.returnRatioBps / 10000);
-      const prize = bet.optionId === winnerOptionId && winnerPool > 0
-        ? Math.floor(prizePool * bet.stake / winnerPool)
-        : 0;
-      const payout = returned + prize;
+      const { returnedStake: returned, prize, payout } = calculateSettlement({
+        totalPool, winnerPool, stake: bet.stake, won: bet.optionId === winnerOptionId,
+        returnRatioBps, prizeRatioBps, manualOddsBps,
+      });
+      totalPrizes += prize;
       const wallet = await tx.wallet.findUniqueOrThrow({
         where: { userId_asset: { userId: bet.userId, asset: AssetType.BET_COIN } },
       });
@@ -165,7 +170,7 @@ export async function settleMarket(input: {
             balanceAfter,
             reason: LedgerReason.SETTLEMENT_PRIZE,
             reference: `bet:${bet.id}`,
-            note: "单场竞猜中奖奖励",
+            note: manualOddsBps == null ? "单场竞猜中奖奖励" : `单场竞猜中奖奖励（锁定赔率 ${manualOddsBps / 10_000}×，含本金返还）`,
           },
         });
       }
@@ -181,6 +186,15 @@ export async function settleMarket(input: {
       });
     }
 
+    // Fund only the unpaid portion of real winning orders. Never add it to the odds denominator.
+    const shortfall = manualOddsBps == null ? 0 : Math.max(0, totalPrizes - distributablePrizePool(totalPool, prizeRatioBps));
+    if (shortfall > 0) {
+      const debited = await debitHouseWallet(
+        tx, shortfall, LedgerReason.MARKET_INJECTION, `manual-odds-shortfall:${market.id}`,
+        `${market.match.homeTeam.name} vs ${market.match.awayTeam.name} 人工赔率补差（${manualOddsBps! / 10_000}×）`,
+      );
+      if (debited !== shortfall) throw new Error("该场人工赔率补差已记账，请检查结算记录");
+    }
     await tx.marketOption.updateMany({ where: { marketId: market.id }, data: { isWinner: false } });
     await tx.marketOption.update({ where: { id: winnerOptionId }, data: { isWinner: true } });
     await tx.match.update({
@@ -189,14 +203,14 @@ export async function settleMarket(input: {
     });
     await tx.market.update({
       where: { id: market.id },
-      data: { status: MarketStatus.SETTLED, closedAt: market.closedAt ?? new Date() },
+      data: { ...savedRatios, status: MarketStatus.SETTLED, closedAt: market.closedAt ?? new Date() },
     });
     await tx.settlementBatch.upsert({
       where: { marketId: market.id },
       update: { status: SettlementBatchStatus.COMPLETED, totalPool, winnerPool },
       create: { marketId: market.id, status: SettlementBatchStatus.COMPLETED, totalPool, winnerPool },
     });
-    const rake = Math.floor(userPool * market.recoveryRatioBps / 10_000);
+    const rake = Math.floor(userPool * recoveryRatioBps / 10_000);
     await creditHouseWallet(tx, rake, LedgerReason.SYSTEM_RECOVERY, `house-rake:${market.id}`, "单场竞猜后台抽水");
 
     await tx.parlayLeg.updateMany({
@@ -282,6 +296,8 @@ export async function settleMarket(input: {
     return {
       totalPool,
       winnerPool,
+      shortfall,
+      manualOddsBps,
       settledBets: market.bets.length,
     };
   });

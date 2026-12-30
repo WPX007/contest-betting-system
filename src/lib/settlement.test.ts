@@ -1,17 +1,41 @@
 import { describe, expect, it } from "vitest";
 import { assertBetAllowed, assertOwnTeamBetOption, assertSameMarketOption, reconciliation } from "./betting-service";
-import { calculatePoolOddsBps, calculateSettlement, validateStake } from "./settlement";
+import { calculatePoolOddsBps, calculateSettlement, estimateWinnings, quoteBet, validateStake } from "./settlement";
 
 describe("dynamic pool settlement", () => {
-  it("uses the approved 25/70/5 distribution", () => {
+  it("uses the configured distribution", () => {
     expect(
-      calculateSettlement({ totalPool: 10_000, winnerPool: 3_000, stake: 100 }),
+      calculateSettlement({ totalPool: 10_000, winnerPool: 3_000, stake: 100, returnRatioBps: 2500, prizeRatioBps: 7000 }),
     ).toEqual({
       returnedStake: 25,
       prize: 233,
       payout: 258,
       recovery: 500,
     });
+  });
+
+  it("quotes the post-bet pool using the supplied ratios, including a zero return", () => {
+    expect(quoteBet(31_193, 14_141, 100, { returnRatioBps: 1000, prizeRatioBps: 9000 }))
+      .toMatchObject({ returnedStake: 10, prize: 197, payout: 207 });
+    expect(quoteBet(0, 0, 100, { returnRatioBps: 0, prizeRatioBps: 9500 }))
+      .toMatchObject({ returnedStake: 0, prize: 95, payout: 95, oddsBps: 9500 });
+  });
+
+  it("floors the prize pool before splitting each ticket and pays only the return on a loss", () => {
+    const input = { totalPool: 101, winnerPool: 51, stake: 50, returnRatioBps: 2500, prizeRatioBps: 7000 };
+    expect(calculateSettlement(input)).toMatchObject({ returnedStake: 12, prize: 68, payout: 80 });
+    expect(calculateSettlement({ ...input, won: false, winnerPool: 0 })).toMatchObject({ returnedStake: 12, prize: 0, payout: 12 });
+  });
+
+  it("shows existing bets without an input amount and revalues them on a top-up", () => {
+    const ratios = { returnRatioBps: 1000, prizeRatioBps: 9000 };
+    const current = estimateWinnings(1202, 702, [101, 101], ratios);
+    expect(current).toEqual({ totalStake: 202, payout: 330, net: 128 });
+    const increased = estimateWinnings(1202, 702, [101, 101], ratios, 100);
+    expect(increased).toEqual({ totalStake: 302, payout: 470, net: 168 });
+    expect(increased).toEqual(estimateWinnings(1302, 802, [101, 101, 100], ratios));
+    expect(estimateWinnings(1000, 1000, [101], { returnRatioBps: 1000, prizeRatioBps: 8000 }))
+      .toEqual({ totalStake: 101, payout: 90, net: -11 });
   });
 
   it("uses the final option pool to calculate a shared settlement odds", () => {

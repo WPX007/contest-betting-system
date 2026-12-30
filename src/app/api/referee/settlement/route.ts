@@ -26,7 +26,7 @@ export async function POST(request: Request) {
         actorId: user.id,
         action: "MARKET_SETTLE_REFEREE",
         target: input.marketId,
-        after: JSON.stringify(input),
+        after: JSON.stringify({ ...input, ...result }),
       },
     });
     return NextResponse.json({ data: result });

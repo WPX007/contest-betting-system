@@ -3,10 +3,11 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
+import { estimateWinnings, quoteBet } from "@/lib/settlement";
 import { adminDeleteMatch } from "./delete-match-service";
 import { placeBet } from "./bet-service";
 import { getHouseTreasuryDetails } from "./house-wallet";
-import { getMarket, listMarkets } from "./market-service";
+import { getMarket, listMarkets, lockMarketOdds } from "./market-service";
 import {
   adminClearMatchTime, adminRescheduleMatch, configureMatchPairing, listMatchSchedules,
   proposeMatchTime, scorekeeperRescheduleMatch,
@@ -369,4 +370,121 @@ it("preserves a BO1 stake across a week change but refunds it on a team change",
   expect(await configurePlayoffMatch(admin.id, market.id, { ...moved, homeTeamId: "away", awayTeamId: "home" }))
     .toEqual({ refundedBets: 1 });
   expect(await balance("other")).toBe(before);
+});
+
+it("quotes, accepts and pays the same stake with the latest saved split and both injected pools", async () => {
+  const save = (after: object, seconds: number) => prisma.auditLog.create({ data: {
+    actorId: admin.id, action: "SYSTEM_SETTINGS", target: "default", after: JSON.stringify(after),
+    createdAt: new Date(Date.now() + seconds * 1000),
+  } });
+  await save({ ratios: { returnPercent: 10, prizePercent: 85, recoveryPercent: 5 } }, 1);
+  const market = await createPlayoffMatch(admin.id, { ...teams, week: 11, scheduledAt });
+  const initial = (await getMarket(market.id))!;
+  expect(initial.settlementRatios).toEqual({ returnRatioBps: 1000, prizeRatioBps: 8500 });
+  await save({ ratios: { returnPercent: 12.5, prizePercent: 80, recoveryPercent: 7.5 } }, 2);
+  await save({ marketOpeningStake: 300 }, 3);
+  const view = (await listMarkets()).find((item) => item.id === market.id)!;
+  expect(view.settlementRatios).toEqual({ returnRatioBps: 1250, prizeRatioBps: 8000 });
+  const home = view.options[0];
+  const input = { marketId: market.id, optionId: home.id, stake: 101, idempotencyKey: crypto.randomUUID() };
+  const before = await balance("player");
+  await expect(placeBet("player", { ...input, settlementRatios: initial.settlementRatios })).rejects.toThrow("结算比例已更新");
+  expect(await balance("player")).toBe(before);
+  const preview = quoteBet(view.pool, home.amount, input.stake, view.settlementRatios);
+  expect(preview).toMatchObject({ returnedStake: 12, prize: 147, payout: 159 });
+  const { bet } = await placeBet("player", { ...input, settlementRatios: view.settlementRatios });
+  expect(bet.acceptedOddsBps).toBe(preview.oddsBps);
+  expect((await getMarket(market.id))!.options[0].oddsBps).toBe(preview.oddsBps);
+  await prisma.market.update({ where: { id: market.id }, data: { status: "CLOSED" } });
+  await settleMarket({ marketId: market.id, homeScore: 1, awayScore: 0 });
+  expect(await balance("player")).toBe(before - input.stake + preview.payout);
+  await save({ ratios: { returnPercent: 20, prizePercent: 75, recoveryPercent: 5 } }, 4);
+  expect((await getMarket(market.id))!.settlementRatios).toEqual(view.settlementRatios);
+});
+
+it("shows only the viewer's active stakes and matches the combined payout after settlement", async () => {
+  const market = await createPlayoffMatch(admin.id, { ...teams, week: 11, scheduledAt });
+  const optionId = (await getMarket(market.id))!.options[0].id;
+  const bet = (user: string, stake: number) => placeBet(user, {
+    marketId: market.id, optionId, stake, idempotencyKey: crypto.randomUUID(),
+  });
+  await bet("player", 55);
+  await prisma.$transaction((tx) => refundUserMarketBets(tx, "player", market.id, "test"));
+  const before = await balance("player");
+  await bet("player", 101);
+  await bet("other", 200);
+  await bet("player", 103);
+  const view = (await listMarkets(11, "player")).find((item) => item.id === market.id)!;
+  const option = view.options[0];
+  expect([...option.myStakes].sort()).toEqual([101, 103]);
+  expect((await getMarket(market.id, "other"))!.options[0].myStakes).toEqual([200]);
+  expect((await getMarket(market.id))!.options[0].myStakes).toEqual([]);
+  const projected = estimateWinnings(view.pool, option.amount, option.myStakes, view.settlementRatios, 105);
+  await bet("player", 105);
+  await prisma.market.update({ where: { id: market.id }, data: { status: "CLOSED" } });
+  const closed = (await getMarket(market.id, "player"))!;
+  expect(estimateWinnings(closed.pool, closed.options[0].amount, closed.options[0].myStakes, closed.settlementRatios))
+    .toEqual(projected);
+  await settleMarket({ marketId: market.id, homeScore: 1, awayScore: 0 });
+  expect(await balance("player")).toBe(before + projected.net);
+  expect((await getMarket(market.id, "player"))!.options[0].myStakes).toEqual([]);
+});
+
+it("pays locked odds per ticket and charges only the uncovered reward once to the house", async () => {
+  await prisma.auditLog.create({ data: {
+    actorId: admin.id, action: "SYSTEM_SETTINGS", target: "default", createdAt: new Date(Date.now() + 10_000),
+    after: JSON.stringify({ ratios: { returnPercent: 20, prizePercent: 75, recoveryPercent: 5 } }),
+  } });
+  const market = await createPlayoffMatch(admin.id, { ...teams, week: 11, scheduledAt });
+  const [home, away] = (await getMarket(market.id))!.options;
+  const input = { marketId: market.id, odds: { [home.id]: 6.25, [away.id]: 20 }, reason: "test" };
+  await expect(lockMarketOdds(admin.id, input)).rejects.toThrow("已封盘");
+  for (const stake of [101, 103]) {
+    await placeBet("player", { marketId: market.id, optionId: home.id, stake, idempotencyKey: crypto.randomUUID() });
+  }
+  await placeBet("other", { marketId: market.id, optionId: away.id, stake: 100, idempotencyKey: crypto.randomUUID() });
+  await prisma.market.update({ where: { id: market.id }, data: { status: "CLOSED" } });
+  const before = await getHouseTreasuryDetails();
+  const house = await balance("admin");
+  const winner = await balance("player");
+  const loser = await balance("other");
+  await lockMarketOdds(admin.id, input);
+  expect(await balance("admin")).toBe(house);
+  const preview = (await getMarket(market.id, "player"))!;
+  const option = preview.options[0];
+  expect(estimateWinnings(preview.pool, option.amount, option.myStakes, preview.settlementRatios, 0, option.manualOddsBps))
+    .toEqual({ totalStake: 204, payout: 1274, net: 1070 });
+  // 631 + 643 gross, less 40 in stake returns and 978 in distributable prizes.
+  const settle = () => settleMarket({ marketId: market.id, homeScore: 1, awayScore: 0 });
+  expect(await settle()).toMatchObject({ shortfall: 256, totalPool: 1304, settledBets: 3 });
+  await expect(settle()).rejects.toThrow("已经结算");
+  await expect(lockMarketOdds(admin.id, input)).rejects.toThrow("尚未结算");
+  expect(await balance("player")).toBe(winner + 1274);
+  expect(await balance("other")).toBe(loser + 20);
+  expect(await balance("admin")).toBe(house + 15 - 256);
+  const after = await getHouseTreasuryDetails();
+  expect(after.marketInjection).toBe(before.marketInjection + 256);
+  expect(after.marketInjections.filter((entry) => entry.reference === `manual-odds-shortfall:${market.id}`))
+    .toMatchObject([{ amount: 256 }]);
+  expect(await getMarket(market.id)).toMatchObject({
+    pool: 1304, options: [{ oddsBps: 62500, injectedAmount: 500 }, { oddsBps: 200000, injectedAmount: 500 }],
+  });
+});
+
+it("does not charge the house when the locked award fits or the locked option loses", async () => {
+  for (const lockedWins of [true, false]) {
+    const market = await createPlayoffMatch(admin.id, { ...teams, week: 11, scheduledAt });
+    const [home, away] = (await getMarket(market.id))!.options;
+    await placeBet("player", { marketId: market.id, optionId: home.id, stake: 100, idempotencyKey: crypto.randomUUID() });
+    await prisma.market.update({ where: { id: market.id }, data: { status: "CLOSED" } });
+    await lockMarketOdds(admin.id, {
+      marketId: market.id, reason: "test", odds: lockedWins ? { [home.id]: 1.25 } : { [away.id]: 50 },
+    });
+    const view = (await getMarket(market.id))!;
+    const before = await balance("player");
+    const expected = lockedWins ? 125 : estimateWinnings(view.pool, view.options[0].amount, [100], view.settlementRatios).payout;
+    expect(await settleMarket({ marketId: market.id, homeScore: 1, awayScore: 0 })).toMatchObject({ shortfall: 0 });
+    expect(await balance("player")).toBe(before + expected);
+    expect(await prisma.ledgerEntry.count({ where: { reference: `manual-odds-shortfall:${market.id}` } })).toBe(0);
+  }
 });

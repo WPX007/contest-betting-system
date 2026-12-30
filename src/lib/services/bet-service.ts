@@ -1,7 +1,9 @@
 import { AssetType, BetStatus, LedgerReason } from "@/generated/prisma/enums";
 import { assertBetAllowed, assertOwnTeamBetOption, assertSameMarketOption, placeBetSchema } from "@/lib/betting-service";
 import { prisma } from "@/lib/prisma";
-import { closeDueMarkets } from "@/lib/services/market-service";
+import { closeDueMarkets, marketInclude } from "@/lib/services/market-service";
+import { latestRatioSettings } from "@/lib/services/settlement-ratios";
+import { optionPoolAmount, quoteBet } from "@/lib/settlement";
 
 export async function placeBet(userId: string, rawInput: unknown) {
   const input = placeBetSchema.parse(rawInput);
@@ -23,10 +25,7 @@ export async function placeBet(userId: string, rawInput: unknown) {
       tx.user.findUniqueOrThrow({ where: { id: userId } }),
       tx.market.findUniqueOrThrow({
         where: { id: input.marketId },
-        include: {
-          match: { include: { homeTeam: true, awayTeam: true } },
-          options: { include: { bets: { where: { status: { in: [BetStatus.ACTIVE, BetStatus.SETTLED] } } } } },
-        },
+        include: marketInclude,
       }),
       tx.wallet.findUniqueOrThrow({ where: { userId_asset: { userId, asset: AssetType.BET_COIN } } }),
     ]);
@@ -62,13 +61,15 @@ export async function placeBet(userId: string, rawInput: unknown) {
       },
     );
 
-    const optionTotals = market.options.map((item) => item.bets.reduce((total, bet) => total + bet.stake, 0));
+    const ratios = await latestRatioSettings(tx) ?? market;
+    if (input.settlementRatios && (input.settlementRatios.returnRatioBps !== ratios.returnRatioBps
+      || input.settlementRatios.prizeRatioBps !== ratios.prizeRatioBps)) {
+      throw new Error("结算比例已更新，请核对最新预估到账后重新确认");
+    }
+    const optionTotals = market.options.map(optionPoolAmount);
     const totalPool = optionTotals.reduce((total, amount) => total + amount, 0);
     const optionIndex = market.options.findIndex((item) => item.id === option.id);
-    const acceptedOddsBps = option.manualOddsBps ?? (
-      market.returnRatioBps +
-      Math.floor(market.prizeRatioBps * (totalPool + input.stake) / (optionTotals[optionIndex] + input.stake))
-    );
+    const acceptedOddsBps = quoteBet(totalPool, optionTotals[optionIndex], input.stake, ratios, option.manualOddsBps).oddsBps;
     const balanceAfter = wallet.balance - input.stake;
     const updated = await tx.wallet.updateMany({
       where: { id: wallet.id, version: wallet.version, balance: { gte: input.stake } },

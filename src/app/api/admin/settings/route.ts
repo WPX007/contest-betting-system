@@ -2,13 +2,17 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireAdmin } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
+import { latestRatioSettings, ratioBasisPoints, ratioSettings } from "@/lib/services/settlement-ratios";
 
 export async function GET() {
   try {
     await requireAdmin();
     const [config, market] = await Promise.all([
       prisma.parlayConfig.findUniqueOrThrow({ where: { id: "default" } }),
-      prisma.market.findFirst(),
+      latestRatioSettings(prisma).then((saved) => saved ?? prisma.market.findFirst({
+        where: { status: { notIn: ["SETTLED", "VOIDED"] } },
+        select: { returnRatioBps: true, prizeRatioBps: true, recoveryRatioBps: true },
+      })),
     ]);
     return NextResponse.json({
       data: {
@@ -70,15 +74,9 @@ export async function PATCH(request: Request) {
         basePool: z.number().int().min(0),
         bonusMultiplier: z.number().min(0).max(100),
       }).optional(),
-      ratios: z.object({
-        returnPercent: z.number().min(0).max(100),
-        recoveryPercent: z.number().min(0).max(100),
-        prizePercent: z.number().min(0).max(100),
-      }).optional(),
+      ratios: ratioSettings.optional(),
     }).parse(await request.json());
-    if (input.ratios && input.ratios.returnPercent + input.ratios.recoveryPercent + input.ratios.prizePercent !== 100) {
-      return NextResponse.json({ error: "结算比例合计必须为 100%" }, { status: 400 });
-    }
+    const ratios = input.ratios && ratioBasisPoints(input.ratios);
     await prisma.$transaction(async (tx) => {
       if (input.parlayTicket !== undefined || input.parlayBasePools !== undefined || input.ticketPoolBonusMultiplier !== undefined || input.dailyCheckinReward !== undefined || input.marketOpeningStake !== undefined || input.weeklyParlayA !== undefined || input.weeklyParlayB !== undefined) {
         await tx.parlayConfig.update({
@@ -109,13 +107,10 @@ export async function PATCH(request: Request) {
           },
         });
       }
-      if (input.ratios) {
+      if (ratios) {
         await tx.market.updateMany({
-          data: {
-            returnRatioBps: Math.round(input.ratios.returnPercent * 100),
-            recoveryRatioBps: Math.round(input.ratios.recoveryPercent * 100),
-            prizeRatioBps: Math.round(input.ratios.prizePercent * 100),
-          },
+          where: { status: { notIn: ["SETTLED", "VOIDED"] } },
+          data: ratios,
         });
       }
       await tx.auditLog.create({

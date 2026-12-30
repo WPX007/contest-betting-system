@@ -51,7 +51,7 @@ export function WalletPanel({
     }
   }
 
-  return <section className="panel"><div className="wallet-hero"><div><p>{treasury ? "后台竞猜币净额" : "竞猜币可用余额"}</p><strong>{money.format(balance)}</strong><span>{treasury ? `抽水 +${money.format(treasury.rake)} · 单场盘口注入 -${money.format(treasury.marketInjection)} · 未结算过关奖池 -${money.format(treasury.parlayPool)}（其中门票额外注入 -${money.format(treasury.parlayTicketBonus)}）` : "全部变动均记录在账本流水"}</span></div><div><p>点券余额</p><strong>{money.format(points)}</strong><span>用于赛季奖品兑换</span></div></div>
+  return <section className="panel"><div className="wallet-hero"><div><p>{treasury ? "后台竞猜币净额" : "竞猜币可用余额"}</p><strong>{money.format(balance)}</strong><span>{treasury ? `抽水 +${money.format(treasury.rake)} · 单场注入及赔率补差 -${money.format(treasury.marketInjection)} · 未结算过关奖池 -${money.format(treasury.parlayPool)}（其中门票额外注入 -${money.format(treasury.parlayTicketBonus)}）` : "全部变动均记录在账本流水"}</span></div><div><p>点券余额</p><strong>{money.format(points)}</strong><span>用于赛季奖品兑换</span></div></div>
     {!treasury && onExchange && <form className="point-exchange" onSubmit={submitExchange}>
       <div><span>点券兑换竞猜币</span><strong>1 点券 = 5 竞猜币</strong><small>仅支持点券兑换为竞猜币，兑换后不可逆转。</small></div>
       <div className="point-exchange-controls">

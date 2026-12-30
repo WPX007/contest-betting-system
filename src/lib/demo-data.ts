@@ -1,10 +1,14 @@
+import type { SettlementRatios } from "./settlement";
+
 export type MarketOption = {
   id: string;
   key?: "home" | "draw" | "away";
   label: string;
   amount: number;
+  myStakes?: number[];
   injectedAmount?: number;
   oddsBps?: number;
+  manualOddsBps?: number | null;
   isWinner?: boolean;
 };
 
@@ -29,6 +33,7 @@ export type Market = {
   closesAt?: string;
   closesIn: string;
   pool: number;
+  settlementRatios?: SettlementRatios;
   options: MarketOption[];
   score?: string | null;
   state: "DRAFT" | "OPEN" | "CLOSED" | "PENDING_REVIEW" | "SETTLED" | "VOIDED";

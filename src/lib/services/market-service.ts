@@ -3,7 +3,8 @@ import { Prisma } from "@/generated/prisma/client";
 import { isKnockoutMatch, isPlayoffMatch, KNOCKOUT_BEST_OF } from "@/lib/match-format";
 import { prisma } from "@/lib/prisma";
 import { ensurePlayoffMarketOptions } from "@/lib/services/playoff-service";
-import { calculatePoolOddsBps } from "@/lib/settlement";
+import { latestRatioSettings } from "@/lib/services/settlement-ratios";
+import { calculatePoolOddsBps, optionPoolAmount, type SettlementRatios } from "@/lib/settlement";
 
 export async function closeDueMarkets(now = new Date()) {
   const due = await prisma.market.findMany({
@@ -29,7 +30,7 @@ export const marketInclude = {
     include: {
       bets: {
         where: { status: { in: [BetStatus.ACTIVE, BetStatus.SETTLED] as BetStatus[] } },
-        select: { stake: true },
+        select: { stake: true, userId: true, status: true },
       },
     },
     orderBy: { id: "asc" as const },
@@ -47,7 +48,7 @@ function formatMarketTime(date: Date) {
   return `${days[date.getDay()]} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-export function marketView(market: MarketWithDetails) {
+export function marketView(market: MarketWithDetails, savedRatios: SettlementRatios | null = null, viewerId?: string) {
   const scheduledAt = market.match.scheduledAt;
   const optionKey = (option: (typeof market.options)[number]) => (
     option.id.endsWith("-home") || option.label.startsWith(market.match.homeTeam.name)
@@ -58,9 +59,10 @@ export function marketView(market: MarketWithDetails) {
   );
   const order = { home: 0, draw: 1, away: 2 };
   const options = [...market.options].sort((first, second) => order[optionKey(first)] - order[optionKey(second)]);
-  const optionTotals = options.map((option) => option.injectedAmount + option.bets.reduce((total, bet) => total + bet.stake, 0));
+  const optionTotals = options.map(optionPoolAmount);
   const pool = optionTotals.reduce((total, amount) => total + amount, 0);
   const state = market.status;
+  const { returnRatioBps, prizeRatioBps } = state === MarketStatus.SETTLED ? market : savedRatios ?? market;
   const knockout = isKnockoutMatch(market.match);
   return {
     id: market.id,
@@ -87,27 +89,56 @@ export function marketView(market: MarketWithDetails) {
         ? `${formatMarketTime(market.closesAt)} 自动封盘`
         : `已于 ${formatMarketTime(market.closesAt)} 封盘`,
     pool,
+    settlementRatios: { returnRatioBps, prizeRatioBps },
     state,
     score: market.match.homeScore === null || market.match.awayScore === null ? null : `${market.match.homeScore} : ${market.match.awayScore}`,
     options: options.map((option, index) => {
       const amount = optionTotals[index];
-      const calculatedOddsBps = calculatePoolOddsBps(pool, amount, market.returnRatioBps, market.prizeRatioBps);
+      const calculatedOddsBps = calculatePoolOddsBps(pool, amount, returnRatioBps, prizeRatioBps);
       return {
         id: option.id,
         key: optionKey(option),
         label: option.label,
         amount,
+        // Keep individual stakes for per-order rounding, independent of order history pagination.
+        myStakes: viewerId ? option.bets.filter((bet) => bet.userId === viewerId && bet.status === BetStatus.ACTIVE)
+          .map((bet) => bet.stake) : [],
         injectedAmount: option.injectedAmount,
-        oddsBps: market.status === MarketStatus.SETTLED
-          ? calculatedOddsBps
-          : option.manualOddsBps ?? calculatedOddsBps,
+        manualOddsBps: option.manualOddsBps,
+        oddsBps: option.manualOddsBps ?? calculatedOddsBps,
         isWinner: option.isWinner,
       };
     }),
   };
 }
 
-export async function listMarkets(week?: number) {
+export async function lockMarketOdds(adminId: string, input: { marketId: string; odds: Record<string, number>; reason: string }) {
+  return prisma.$transaction(async (tx) => {
+    const market = await tx.market.findUniqueOrThrow({
+      where: { id: input.marketId }, include: { options: true },
+    });
+    if (market.status !== MarketStatus.CLOSED && market.status !== MarketStatus.PENDING_REVIEW) {
+      throw new Error("只能修改已封盘且尚未结算的比赛赔率");
+    }
+    const entries = Object.entries(input.odds);
+    if (!entries.length || !input.reason.trim()) throw new Error("请填写要调整的赔率和原因");
+    for (const [id, odds] of entries) {
+      if (!market.options.some((option) => option.id === id)) throw new Error("赔率选项不属于该盘口");
+      const manualOddsBps = Math.round(odds * 10_000);
+      if (!Number.isSafeInteger(manualOddsBps) || odds < 1 || manualOddsBps > 2_147_483_647) {
+        throw new Error("请输入有效赔率，最低为 1.00");
+      }
+      await tx.marketOption.update({
+        where: { id }, data: { manualOddsBps, oddsReason: input.reason },
+      });
+    }
+    await tx.auditLog.create({
+      data: { actorId: adminId, action: "MARKET_ODDS", target: market.id, after: JSON.stringify(input) },
+    });
+  });
+}
+
+export async function listMarkets(week?: number, viewerId?: string) {
   await closeDueMarkets();
   await ensurePlayoffMarketOptions();
   const records = await prisma.market.findMany({
@@ -122,12 +153,13 @@ export async function listMarkets(week?: number) {
     include: marketInclude,
     orderBy: [{ match: { scheduledAt: "asc" } }, { match: { slotIndex: "asc" } }],
   });
-  return records.map(marketView);
+  const ratios = await latestRatioSettings(prisma);
+  return records.map((market) => marketView(market, ratios, viewerId));
 }
 
-export async function getMarket(id: string) {
+export async function getMarket(id: string, viewerId?: string) {
   await closeDueMarkets();
   await ensurePlayoffMarketOptions();
   const record = await getMarketRecord(id);
-  return record ? marketView(record) : null;
+  return record ? marketView(record, await latestRatioSettings(prisma), viewerId) : null;
 }

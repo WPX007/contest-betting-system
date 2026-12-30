@@ -48,7 +48,7 @@ export async function GET(request: Request) {
         const totalPool = optionPools.reduce((totalAmount, amount) => totalAmount + amount, 0);
         const selectedOptionPool = optionPools[order.market.options.findIndex((option) => option.id === order.optionId)] ?? 0;
         const settlementOdds = order.status === BetStatus.SETTLED
-          ? calculatePoolOddsBps(totalPool, selectedOptionPool, order.market.returnRatioBps, order.market.prizeRatioBps) / 10_000
+          ? (order.option.manualOddsBps ?? calculatePoolOddsBps(totalPool, selectedOptionPool, order.market.returnRatioBps, order.market.prizeRatioBps)) / 10_000
           : null;
         return {
           id: order.id,

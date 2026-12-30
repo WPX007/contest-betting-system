@@ -6,6 +6,10 @@ export const placeBetSchema = z.object({
   marketId: z.string().min(1),
   optionId: z.string().min(1),
   stake: z.number().int().positive(),
+  settlementRatios: z.object({
+    returnRatioBps: z.number().int().min(0).max(10_000),
+    prizeRatioBps: z.number().int().min(0).max(10_000),
+  }).optional(),
   idempotencyKey: z.string().uuid(),
 });
 
